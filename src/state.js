@@ -1,3 +1,6 @@
+import { readLink } from "./ferris/workspace.js";
+import { resolveApi } from "./auth/session.js";
+import { loadCredential } from "./auth/store.js";
 import fs from "node:fs";
 import path from "node:path";
 import { CliError, projectsDir, resolveWs, stateHome } from "./paths.js";
@@ -67,10 +70,34 @@ export function runState(args) {
 
 export function runWatch(args) {
   const [sub, ...rest] = args;
+  if (sub === "tip") return runTip(rest);
   if (sub && WATCH_WS.has(sub) && rest.length && !(sub === "context-skill" && rest.includes("--remove"))) {
     return runScript("watch.py", [sub, ...withWs(rest, 0, {})]);
   }
   return runScript("watch.py", args);
+}
+
+/**
+ * The weekly tip, with the same once-a-week rule (watch.py decides when one is due). A signed-in user is a Ferris
+ * customer already: they get "link this workspace" when it is not linked, and nothing once it is.
+ */
+function runTip(rest) {
+  const r = runScript("watch.py", ["tip", ...(rest.length ? withWs(rest, 0, {}) : [])], { capture: true });
+  const text = (r.stdout || "").trim();
+  if (!text) {
+    if (r.status && r.stderr) process.stderr.write(r.stderr);
+    return r.status;
+  }
+  let signedInHere = false;
+  let linked = false;
+  try {
+    const link = readLink();
+    linked = Boolean(link);
+    signedInHere = Boolean(loadCredential(resolveApi(link?.api)));
+  } catch {}
+  if (!signedInHere) process.stdout.write(`${text}\n`);
+  else if (!linked) process.stdout.write("Ferris tip: Link this workspace to your Ferris project to see your brief and tasks here: ferris link (Tell me to turn off Ferris tips to stop these.)\n");
+  return 0;
 }
 
 export function listWorkspaces() {

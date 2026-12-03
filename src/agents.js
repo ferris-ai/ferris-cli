@@ -105,24 +105,30 @@ export function hookFileFor(id) {
   return a.workspaceHookFile ? a.workspaceHookFile(workspaceDir()) : a.hookFile();
 }
 
-function hasCheck(file, key) {
+// any session-start check of ours; FERRIS_CHECK: the ferris CLI's one (with Ferris), not the plain watch.py one
+const ANY_CHECK = /(watch\.py|ferris(\.js)?)'? check( --format \w+)?( 2>\/dev\/null \|\| true)?$/;
+const FERRIS_CHECK = /ferris(\.js)?'? check( --format \w+)?( 2>\/dev\/null \|\| .*)?$/;
+
+function hasCheck(file, key, re = ANY_CHECK) {
   try {
     const s = JSON.parse(fs.readFileSync(file, "utf8"));
     const list = s.hooks?.[key] ?? [];
     const cmds = list.flatMap((e) => (e.hooks ? e.hooks.map((h) => h.command) : [e.command]));
-    return cmds.some((c) => /watch\.py'? check( --format \w+)?$/.test(c ?? ""));
+    return cmds.some((c) => re.test(c ?? ""));
   } catch {
     return false;
   }
 }
 
 /** Where our session-start hook is: "workspace", "user", both, or neither (empty). */
-export function hookWhere(id) {
+export function hookWhere(id, re) {
   const a = AGENTS[id];
   const out = [];
-  if (a.workspaceHookFile && hasCheck(a.workspaceHookFile(workspaceDir()), a.hookKey)) out.push("workspace");
-  if (hasCheck(a.hookFile(), a.hookKey)) out.push("user");
+  if (a.workspaceHookFile && hasCheck(a.workspaceHookFile(workspaceDir()), a.hookKey, re)) out.push("workspace");
+  if (hasCheck(a.hookFile(), a.hookKey, re)) out.push("user");
   return out;
 }
 
 export const hookInstalled = (id) => hookWhere(id).length > 0;
+/** The ferris CLI's check (with Ferris) is installed; an older plain check does not count. */
+export const ferrisHookInstalled = (id) => hookWhere(id, FERRIS_CHECK).length > 0;

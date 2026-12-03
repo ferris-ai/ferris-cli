@@ -1,5 +1,15 @@
 import { parseArgs } from "node:util";
 import { runDoctor } from "./doctor.js";
+import { runFlow } from "./ferris/flow.js";
+import { runComment, runSearch, runTask } from "./ferris/task.js";
+import { runDownload } from "./ferris/download.js";
+import { LOGIN_HELP, runLogin, runLogout, runWhoami } from "./login.js";
+import { runCheck } from "./ferris/check.js";
+import { installFerrisSkill, removeFerrisSkill } from "./ferris/skill.js";
+import {
+  API_HELP, BRIEF_HELP, CONNECT_HELP, LINK_HELP, SYNC_HELP, TASKS_HELP,
+  runApi, runBrief, runConnect, runLink, runStatus, runSync, runTasks, runToken, runUnlink, runUpdates,
+} from "./ferris/commands.js";
 import { NEW_HELP, runNew } from "./new.js";
 import { CliError, pkg, readMarker, SKILL_NAME, tilde } from "./paths.js";
 import { PROFILES_HELP, runProfiles } from "./profiles.js";
@@ -15,10 +25,28 @@ export const HELP = `Get started
 
 Setup
   ferris install skill [--agent A]... [--dir P]    install or update the skill for Claude Code, Codex, Cursor
+  ferris install skill ferris                      the ferris skill (signed-in commands) for your agents
   ferris uninstall skill [--agent A]... [--dir P]  remove it
   ferris new project-state [name] [options]        create a workspace for a project (ferris new project-state --help)
   ferris profiles [list|show|new]                  the prompt wording a project's state uses (delivery, general, yours)
   ferris doctor                                    check Python, Claude Code, the installed skill and reminders
+
+Ferris account (optional; everything above works without one)
+  ferris login [--api URL] [--no-browser]          sign in to Ferris in your browser
+  ferris link [--org O] [--project P|--org-only]   link this workspace to a Ferris organization and project
+  ferris status                                    this workspace: sign-in, link, connected agents
+  ferris brief [--all] [--no-prep]                 today's brief: this project's part, or the whole day
+  ferris flow [answer <T-n> <button>]              your Flow cards here, one at a time, and their buttons
+  ferris tasks [--mine] [--all]                    open tasks; --mine: assigned to you, mentioning you, yours
+  ferris task <T-n> [--status S]                   one task and its comments; change its status
+  ferris comment <T-n> <text> [--mention NAME]     comment on a task
+  ferris download <T-n> [FILE|--all]               save a task's attachments; download artifact: published files
+  ferris search <query> [--task T-n]               search what the project knows (meetings, documents, notes)
+  ferris updates [--days N]                        what changed for you
+  ferris sync [local-project]                      send a local project's documents to its Ferris project
+  ferris connect [--agent A]...                    connect your agents to the Ferris MCP server
+  ferris api <path> | --tool NAME · ferris token   call Ferris as you (for scripts and code)
+  ferris whoami [--json] · ferris logout           who you are signed in as · sign out
 
 For the agent
   ferris state <command> ...                       run a step of the state engine (ferris state --help)
@@ -29,7 +57,8 @@ For the agent
 --agent claude|codex|cursor (repeatable; default: the agents found on this machine). --dir P installs into the
 project folder P (.claude/skills, .agents/skills, .cursor/skills) instead of your user folders.
 State lives in the nearest .ferris folder (git-ignored), created where you run ferris new.
-Environment: PROJECT_STATE_HOME (overrides .ferris), CLAUDE_CONFIG_DIR (~/.claude), FERRIS_PYTHON, FERRIS_SKILL_DIR.`;
+Environment: PROJECT_STATE_HOME (overrides .ferris), CLAUDE_CONFIG_DIR (~/.claude), FERRIS_PYTHON, FERRIS_SKILL_DIR,
+FERRIS_API_URL (Ferris environment for login), FERRIS_CONFIG_DIR (~/.config/ferris).`;
 
 function colorHelp(text) {
   if (!ui.color) return text;
@@ -57,8 +86,8 @@ function skillArgs(rest) {
   });
   const [what = "skill", which = "project-state"] = positionals;
   if (what !== "skill") throw new CliError(`unknown target "${what}" (available: skill)`);
-  if (which !== "project-state") throw new CliError(`unknown skill "${which}" (available: project-state)`);
-  return values;
+  if (which !== "project-state" && which !== "ferris") throw new CliError(`unknown skill "${which}" (available: project-state, ferris)`);
+  return { ...values, which };
 }
 
 export async function main(argv) {
@@ -80,6 +109,13 @@ export async function main(argv) {
       return runSetup(rest);
     case "install": {
       const o = skillArgs(rest);
+      if (o.which === "ferris") {
+        if (o.agent?.length || o.dir) throw new CliError("the ferris skill goes to every agent you have; --agent and --dir don't apply to it");
+        const done = await installFerrisSkill();
+        for (const t of done) ok(`Added the ferris skill ${ui.dim(tilde(t.dir))}`);
+        if (!done.length) line("  Nothing added: a ferris skill folder there was not installed by ferris.");
+        return 0;
+      }
       line(banner({ version: pkg().version, compact: true }));
       let agents = parseAgents(o.agent);
       if (!agents.length) agents = Object.keys(await detectAgents());
@@ -90,6 +126,13 @@ export async function main(argv) {
     }
     case "uninstall": {
       const o = skillArgs(rest);
+      if (o.which === "ferris") {
+        if (o.agent?.length || o.dir) throw new CliError("the ferris skill goes to every agent you have; --agent and --dir don't apply to it");
+        const done = await removeFerrisSkill();
+        for (const t of done) ok(`Removed ${tilde(t.dir)}`);
+        if (!done.length) line("  The ferris skill is not installed.");
+        return 0;
+      }
       const ids = parseAgents(o.agent);
       const targets = (ids.length ? ids : AGENT_IDS).map((id) =>
         path.join(o.dir ? AGENTS[id].projectSkills(path.resolve(o.dir)) : AGENTS[id].userSkills(), SKILL_NAME));
@@ -114,6 +157,44 @@ export async function main(argv) {
       return runWatch(rest);
     case "doctor":
       return runDoctor();
+    case "login":
+      return runLogin(rest);
+    case "logout":
+      return runLogout(rest);
+    case "whoami":
+      return runWhoami(rest);
+    case "link":
+      return runLink(rest);
+    case "unlink":
+      return runUnlink(rest);
+    case "status":
+      return runStatus(rest);
+    case "brief":
+      return rest.includes("--help") ? (line(BRIEF_HELP), 0) : runBrief(rest);
+    case "flow":
+      return runFlow(rest);
+    case "task":
+      return runTask(rest);
+    case "comment":
+      return runComment(rest);
+    case "search":
+      return runSearch(rest);
+    case "download":
+      return runDownload(rest);
+    case "tasks":
+      return runTasks(rest);
+    case "updates":
+      return runUpdates(rest);
+    case "sync":
+      return rest.includes("--help") ? (line(SYNC_HELP), 0) : runSync(rest);
+    case "connect":
+      return runConnect(rest);
+    case "api":
+      return runApi(rest);
+    case "token":
+      return runToken(rest);
+    case "check":
+      return runCheck(rest);
     default:
       throw new CliError(`unknown command "${cmd}" (ferris --help)`);
   }

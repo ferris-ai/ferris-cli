@@ -490,17 +490,26 @@ def cmd_check(args):
         today = parse_date(args.today) if args.today else datetime.date.today()
         projects = registered()
         lines = []
+        due = []
         _prune_sessions()
         if source == "startup":
             for _, ws, _ in projects:
                 try:
                     d = due_info(ws, today)
                     if d:
-                        lines.append(due_line(d))
+                        line = due_line(d)
+                        lines.append(line)
+                        due.append(dict(d, line=line, fact=line.split(" Ask the user")[0].split(" Update it now")[0]))
                 except Exception:
                     continue
         elif source == "compact":
             lines = compact_note(all_projects())
+        if getattr(args, "raw", False):
+            # for `ferris check`, which ranks these with what it knows from Ferris and words the session start itself
+            watch = sorted({f for _, _, cfg in projects for f in folder_sources(cfg)[0] if os.path.isdir(f)})
+            sys.stdout.write(json.dumps({"source": source, "due": due, "compact": lines if source == "compact" else [],
+                                         "watchPaths": watch, "in_cursor": in_cursor}, ensure_ascii=False) + "\n")
+            return 0
         if fmt == "cursor":
             if lines:
                 sys.stdout.write(json.dumps({"additional_context": "\n".join(lines)}, ensure_ascii=False) + "\n")
@@ -831,16 +840,39 @@ def our_command(agent="claude", sub="check"):
     return cmd
 
 
+def cli_check(agent, extra=""):
+    """The ferris CLI's check, when install-hook runs under the CLI (FERRIS_CHECK_CMD), else None. It names node and the
+    CLI by absolute path, which a Node upgrade or a cleared npx cache can remove: then the plain session-start check
+    runs instead (or nothing, for --remote and --prompt), so a session never gets a hook error."""
+    base = os.environ.get("FERRIS_CHECK_CMD")
+    if not base:
+        return None
+    cmd = base + (" --format " + agent if agent in ("cursor", "codex") else "") + extra
+    return "%s 2>/dev/null || %s" % (cmd, "true" if extra else our_command(agent) + " 2>/dev/null || true")
+
+
 def our_hooks(agent):
-    """[(event key, matcher or None, command)] that install-hook writes for the agent."""
+    """[(event key, matcher or None, command[, extra fields])] that install-hook writes for the agent. Under the ferris
+    CLI the session start is `ferris check`, which ranks the local findings with Ferris's; Claude Code also gets an
+    async `ferris check --remote` whose findings arrive with the next turn, and `ferris check --prompt`, which says
+    when a brief that was still being written is finished."""
+    check = cli_check(agent) or our_command(agent)
     if agent == "cursor":
-        return [("sessionStart", None, our_command("cursor"))]
+        return [("sessionStart", None, check)]
     if agent == "codex":
-        return [("SessionStart", "startup", our_command("codex"))]
+        # Codex adds a UserPromptSubmit hook's additionalContext to the turn, like Claude Code
+        prompt = [("UserPromptSubmit", None, cli_check(agent, " --prompt"))] if cli_check(agent) else []
+        return [("SessionStart", "startup", check), *prompt]
+    remote = [("SessionStart", "startup|resume", cli_check(agent, " --remote"), {"async": True})] if cli_check(agent) else []
+    # under the CLI, on each message: a finished brief, what changed in Ferris, the tasks the message names, and
+    # documents Ferris does not have yet
+    brief = [("UserPromptSubmit", None, cli_check(agent, " --prompt"))] if cli_check(agent) else []
     return [
-        ("SessionStart", "startup|resume|compact", our_command("claude")),
+        ("SessionStart", "startup|resume|compact", check),
+        *remote,
         ("FileChanged", None, our_command("claude", "file-changed")),
         ("UserPromptSubmit", None, our_command("claude", "prompt")),
+        *brief,
         ("PreCompact", None, our_command("claude", "precompact")),
     ]
 
@@ -848,7 +880,7 @@ def our_hooks(agent):
 def our_commands(agent):
     """Every command this copy of the scripts may have written for the agent, current and older forms."""
     base = our_command("claude", "check")
-    cmds = {c for _, _, c in our_hooks(agent)} | {base}
+    cmds = {h[2] for h in our_hooks(agent)} | {base}
     if agent == "cursor":
         cmds.add(base + " --format cursor")
     return cmds
@@ -928,7 +960,9 @@ def _backup(p):
 
 
 # Our hook commands from any copy of the scripts (this one, an older install, the skill copied by hand)
-_ANY_OURS = re.compile(r"python3 .*watch\.py'? (check( --format \w+)?|file-changed|prompt|precompact)$")
+_ANY_OURS = re.compile(r"(python3 .*watch\.py'? (check( --format \w+)?|file-changed|prompt|precompact)"
+                       r"|.*ferris(\.js)?'? check( --format \w+)?( --remote| --prompt)?"
+                       r"( 2>/dev/null \|\| (true|python3 .*watch\.py'? check( --format \w+)? 2>/dev/null \|\| true))?)$")
 
 
 def _is_ours(h, cmd):
@@ -1014,7 +1048,7 @@ def install_hook(agent, scope="workspace"):
         if isinstance(r, str):
             print("error: %s: %s" % (p, r), file=sys.stderr)
             return 1
-    for key, matcher, cmd in our_hooks(agent):
+    for key, matcher, cmd, *extra in our_hooks(agent):
         ss = _event_list(s, agent, create=True, key=key)
         if isinstance(ss, str):
             print("error: %s: %s" % (p, ss), file=sys.stderr)
@@ -1022,7 +1056,7 @@ def install_hook(agent, scope="workspace"):
         if agent == "cursor":
             ss.append({"command": cmd})
         else:
-            entry = {"hooks": [{"type": "command", "command": cmd}]}
+            entry = {"hooks": [{"type": "command", "command": cmd, **(extra[0] if extra else {})}]}
             if matcher:
                 entry = {"matcher": matcher, **entry}
             ss.append(entry)
@@ -1032,8 +1066,8 @@ def install_hook(agent, scope="workspace"):
     b = _backup(p)
     os.makedirs(os.path.dirname(p), exist_ok=True)
     write_json(p, s)
-    events = ", ".join(k for k, _, _ in our_hooks(agent))
-    print("%s: installed hooks (%s) in %s: %s" % (agent, events, p, our_command(agent)))
+    events = ", ".join(dict.fromkeys(h[0] for h in our_hooks(agent)))
+    print("%s: installed hooks (%s) in %s: %s" % (agent, events, p, cli_check(agent) or our_command(agent)))
     if b:
         print("backup: " + b)
     if scope == "workspace":
@@ -1087,7 +1121,7 @@ def _uninstall_from(agent, p):
     return 0
 
 
-_ANY_CHECK = re.compile(r"watch\.py'? check( --format \w+)?$")
+_ANY_CHECK = re.compile(r"(watch\.py|ferris(\.js)?)'? check( --format \w+)?( 2>/dev/null \|\| true)?$")
 
 
 def _quiet_load(p):
@@ -1371,7 +1405,9 @@ def cmd_notes(args):
 def build_parser():
     ap = argparse.ArgumentParser(prog="watch.py", description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("check"); p.add_argument("--today"); p.add_argument("--format", choices=("claude", "codex", "cursor")); p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("check"); p.add_argument("--today"); p.add_argument("--format", choices=("claude", "codex", "cursor"))
+    p.add_argument("--raw", action="store_true", help="findings as JSON for ferris check, not hook output")
+    p.set_defaults(fn=cmd_check)
     p = sub.add_parser("file-changed"); p.set_defaults(fn=cmd_file_changed)
     p = sub.add_parser("prompt"); p.set_defaults(fn=cmd_prompt)
     p = sub.add_parser("precompact"); p.set_defaults(fn=cmd_precompact)

@@ -1,11 +1,39 @@
 import { spawn, spawnSync } from "node:child_process";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { CliError, scriptsSkillDir, stateHome } from "./paths.js";
+import { loadCredential, readConfig } from "./auth/store.js";
 
 let found;
 
 /** The scripts find the same state home as the CLI: it is passed down explicitly. */
-const scriptEnv = () => ({ ...process.env, PROJECT_STATE_HOME: stateHome() });
+const q = (s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+const CLI_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "ferris.js");
+
+/** Signed in to the API the CLI would use (FERRIS_API_URL, else the one signed in to last). Without an account the hooks stay the plain project-state ones. */
+function signedInSomewhere() {
+  try {
+    const api = process.env.FERRIS_API_URL || readConfig().api;
+    return Boolean(api && loadCredential(api));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The environment for every script. Signed in, FERRIS_CHECK_CMD tells watch.py install-hook to make the session start
+ * `ferris check` (by absolute node and script path: an agent's hook environment may not have the user's PATH); the
+ * setup after `ferris login` offers to switch hooks installed before.
+ */
+export const scriptEnv = ({ hooks = false } = {}) => {
+  const { FERRIS_CHECK_CMD: _, ...env } = process.env;
+  return {
+    ...env,
+    PROJECT_STATE_HOME: stateHome(),
+    // only install-hook reads it, so only then is the credential store asked
+    ...(hooks && signedInSomewhere() ? { FERRIS_CHECK_CMD: `${q(process.execPath)} ${q(CLI_BIN)} check` } : {}),
+  };
+};
 
 /** First of $FERRIS_PYTHON, python3, python that is Python 3.9+. */
 export function findPython({ required = true } = {}) {
@@ -35,7 +63,7 @@ export function runScript(script, args, { capture = false, skillDir } = {}) {
   const r = spawnSync(py.cmd, [file, ...args], {
     stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
     encoding: "utf8",
-    env: scriptEnv(),
+    env: scriptEnv({ hooks: args[0] === "install-hook" }),
   });
   if (r.error) throw r.error;
   const status = r.status ?? 1;
@@ -43,13 +71,13 @@ export function runScript(script, args, { capture = false, skillDir } = {}) {
 }
 
 /** Async, captured run of any command (so a spinner can animate meanwhile). Resolves {status, stdout, stderr}. */
-export function runAsync(cmd, args) {
+export function runAsync(cmd, args, { env } = {}) {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let child;
     try {
-      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], env: scriptEnv() });
+      child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"], env: env ?? scriptEnv() });
     } catch (e) {
       resolve({ status: 127, stdout, stderr: String(e.message) });
       return;
@@ -64,7 +92,7 @@ export function runAsync(cmd, args) {
 /** Async run of one of the skill's scripts, output captured. */
 export function runScriptAsync(script, args, { skillDir } = {}) {
   const py = findPython();
-  return runAsync(py.cmd, [path.join(skillDir ?? scriptsSkillDir(), "scripts", script), ...args]);
+  return runAsync(py.cmd, [path.join(skillDir ?? scriptsSkillDir(), "scripts", script), ...args], { env: scriptEnv({ hooks: args[0] === "install-hook" }) });
 }
 
 /** Claude Code's version, or null when the `claude` command is not on PATH. */

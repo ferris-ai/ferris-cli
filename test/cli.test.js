@@ -286,6 +286,16 @@ test("help and setup degrade to plain text off a terminal", () => {
 
 // ---------------------------------------------------------------- .ferris in the workspace
 
+/** A stored sign-in (file store), so install-hook writes the signed-in `ferris check` hooks. */
+function signIn(env) {
+  env.FERRIS_CREDENTIAL_STORE = "file";
+  env.FERRIS_CONFIG_DIR = path.join(env.HOME, "ferris-config");
+  fs.mkdirSync(env.FERRIS_CONFIG_DIR, { recursive: true });
+  const api = "http://127.0.0.1:9";
+  fs.writeFileSync(path.join(env.FERRIS_CONFIG_DIR, "config.json"), JSON.stringify({ api }));
+  fs.writeFileSync(path.join(env.FERRIS_CONFIG_DIR, "credentials.json"), JSON.stringify({ [api]: { access_token: "t", refresh_token: "r", expires_at: 0 } }));
+}
+
 function workspaceSandbox() {
   const s = sandbox();
   delete s.env.PROJECT_STATE_HOME;
@@ -377,6 +387,7 @@ function hookCmds(file, key) {
 
 test("reminder hooks are written in each agent's own format and removed cleanly", () => {
   const { env, run, root } = sandbox();
+  signIn(env);
   // PROJECT_STATE_HOME is root/ps, so the workspace is root: Claude Code and Cursor get workspace files, Codex the user file
   const claudeFile = path.join(root, ".claude", "settings.local.json");
   const codexFile = path.join(env.CODEX_HOME, "hooks.json");
@@ -387,7 +398,9 @@ test("reminder hooks are written in each agent's own format and removed cleanly"
   let r = run("watch", "install-hook", "--agent", "claude", "--agent", "codex", "--agent", "cursor");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /trust it once with \/hooks/);
-  assert.equal(hookCmds(claudeFile, "SessionStart").filter((c) => /watch\.py'? check$/.test(c)).length, 1);
+  // under the CLI the session start is `ferris check` (it ranks local and Ferris findings), plus its async refresh
+  assert.equal(hookCmds(claudeFile, "SessionStart").filter((c) => /ferris\.js'? check 2>\/dev\/null \|\| python3 .*watch\.py'? check 2>\/dev\/null \|\| true$/.test(c)).length, 1);
+  assert.equal(hookCmds(claudeFile, "SessionStart").filter((c) => /ferris\.js'? check --remote 2>\/dev\/null \|\| true$/.test(c)).length, 1);
   const claude = JSON.parse(fs.readFileSync(claudeFile, "utf8"));
   assert.equal(claude.hooks.SessionStart[0].matcher, "startup|resume|compact");
   assert.match(hookCmds(claudeFile, "FileChanged")[0], /watch\.py'? file-changed$/);
@@ -396,10 +409,10 @@ test("reminder hooks are written in each agent's own format and removed cleanly"
   assert.match(hookCmds(claudeFile, "PreCompact")[0], /watch\.py'? precompact$/);
   const codex = JSON.parse(fs.readFileSync(codexFile, "utf8"));
   assert.equal(codex.hooks.SessionStart[0].hooks[0].type, "command");
-  assert.match(codex.hooks.SessionStart[0].hooks[0].command, /watch\.py'? check --format codex$/);
+  assert.match(codex.hooks.SessionStart[0].hooks[0].command, /ferris\.js'? check --format codex 2>\/dev\/null \|\| python3 .*watch\.py'? check --format codex 2>\/dev\/null \|\| true$/);
   const cur = JSON.parse(fs.readFileSync(cursorFile, "utf8"));
   assert.equal(cur.version, 1);
-  assert.deepEqual(cur.hooks.sessionStart.map((h) => h.command.endsWith("--format cursor") || h.command), ["./mine.sh", true]);
+  assert.deepEqual(cur.hooks.sessionStart.map((h) => /--format cursor( 2>\/dev\/null \|\| true)?$/.test(h.command) || h.command), ["./mine.sh", true]);
 
   // idempotent, and doctor sees them
   run("watch", "install-hook", "--agent", "cursor");
@@ -415,6 +428,7 @@ test("reminder hooks are written in each agent's own format and removed cleanly"
 test("hooks go in the workspace's own settings, kept out of git; --global uses the user's", (t) => {
   if (spawnSync("git", ["--version"]).status !== 0) return t.skip("git not installed");
   const { root, env, runIn } = workspaceSandbox();
+  signIn(env);
   const repo = path.join(root, "repo");
   fs.mkdirSync(repo);
   spawnSync("git", ["init", "-q", repo]);
@@ -436,7 +450,7 @@ test("hooks go in the workspace's own settings, kept out of git; --global uses t
   assert.deepEqual(JSON.parse(runIn(repo, "watch", "info", "acme").stdout).hooks_where, { claude: ["workspace"], cursor: ["workspace"] });
   // --global writes the user's file; uninstall clears both
   assert.equal(runIn(repo, "watch", "install-hook", "--agent", "claude", "--global").status, 0);
-  assert.equal(hookCmds(path.join(env.CLAUDE_CONFIG_DIR, "settings.json"), "SessionStart").length, 1);
+  assert.equal(hookCmds(path.join(env.CLAUDE_CONFIG_DIR, "settings.json"), "SessionStart").length, 2, "the check and its async refresh");
   assert.equal(runIn(repo, "watch", "uninstall-hook", "--agent", "claude", "--agent", "cursor").status, 0);
   assert.deepEqual(hookCmds(path.join(repo, ".claude", "settings.local.json"), "SessionStart"), []);
   assert.deepEqual(hookCmds(path.join(env.CLAUDE_CONFIG_DIR, "settings.json"), "SessionStart"), []);
@@ -504,6 +518,7 @@ test("watch info reports what is already on, so the skill offers only what is of
 
 test("install-hook upgrades an older reminder entry and keeps the user's own hooks", () => {
   const { env, run } = sandbox();
+  signIn(env);
   const claudeFile = path.join(env.CLAUDE_CONFIG_DIR, "settings.json");
   const watch = path.join(SKILL, "scripts", "watch.py");
   fs.mkdirSync(env.CLAUDE_CONFIG_DIR, { recursive: true });
@@ -517,9 +532,10 @@ test("install-hook upgrades an older reminder entry and keeps the user's own hoo
   assert.equal(run("watch", "install-hook", "--agent", "claude", "--global").status, 0);
   const s = JSON.parse(fs.readFileSync(claudeFile, "utf8"));
   assert.equal(s.model, "opus");
-  assert.equal(s.hooks.SessionStart.length, 1, "the old entry is replaced, not duplicated");
+  assert.equal(s.hooks.SessionStart.length, 2, "the old entry is replaced (by the check and its refresh), not kept");
+  assert.ok(!hookCmds(claudeFile, "SessionStart").some((c) => /^python3 .*watch\.py'? check$/.test(c)), "the old python check is gone");
   assert.equal(s.hooks.SessionStart[0].matcher, "startup|resume|compact");
-  assert.deepEqual(hookCmds(claudeFile, "UserPromptSubmit").map((c) => c.endsWith(" prompt") || c), ["./mine.sh", true]);
+  assert.deepEqual(hookCmds(claudeFile, "UserPromptSubmit").map((c) => /watch\.py'? prompt$/.test(c) || / check --prompt 2>\/dev\/null \|\| true$/.test(c) || c), ["./mine.sh", true, true], "new documents, and a brief that finished");
   assert.match(run("watch", "install-hook", "--agent", "claude", "--global").stdout, /no change/);
   assert.equal(run("watch", "uninstall-hook", "--agent", "claude").status, 0);
   const after = JSON.parse(fs.readFileSync(claudeFile, "utf8"));
@@ -705,8 +721,10 @@ test("before the first update, the reminder offers to start tracking, not to upd
   const watch = path.join(SKILL, "scripts", "watch.py");
   const hookEnv = { ...env, PROJECT_STATE_HOME: "", CLAUDE_PROJECT_DIR: proj };
   delete hookEnv.CURSOR_PROJECT_DIR;
+  // a week after `watch mark` stamps the real clock, so the weekly reminder is due again
+  const weekLater = new Date(Date.now() + 8 * 86400000).toISOString().slice(0, 10);
   const check = () => {
-    const r = spawnSync("python3", [watch, "check", "--today", "2026-11-30"], { cwd: root, encoding: "utf8", env: hookEnv, input: JSON.stringify({ session_id: "s", source: "startup" }) });
+    const r = spawnSync("python3", [watch, "check", "--today", weekLater], { cwd: root, encoding: "utf8", env: hookEnv, input: JSON.stringify({ session_id: "s", source: "startup" }) });
     return JSON.parse(r.stdout).hookSpecificOutput.additionalContext;
   };
   let ctx = check();

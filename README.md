@@ -25,7 +25,7 @@
 - **Every fact has a source.** Each fact carries word-for-word quotes from the documents behind it; a change whose quotes aren't in a document is refused.
 - **History, not just a snapshot.** Newer documents replace older facts, and the old values stay as a version chain you can trace.
 - **Your agent is the model.** No API keys and no extra model bill: Claude Code, Codex or Cursor writes the state in its own session, and the engine's scripts check it.
-- **Local and private.** The state lives in a git-ignored `.ferris` folder in your workspace. Nothing is uploaded; the CLI and its scripts make no network calls.
+- **Local and private.** The state lives in a git-ignored `.ferris` folder in your workspace. Nothing is uploaded and nothing connects to the network, unless you sign in to a Ferris account (optional, below).
 - **Readable output.** An HTML report and a `brief.md` per project, refreshed after every update.
 
 <p align="center"><img src=".github/assets/project-state-logic.svg" alt="Four ways to give an agent a project's history, asked when the dashboard handover is. Alone, it can't tell. With every thread in context, it sees 20 March and 27 March and nothing says which is current. With a memory bank, it gets the best-matching record, maybe the 20 March kickoff, with no change history. With the project state, it answers 27 March (was 20 March) and quotes the message that changed it." width="100%"></p>
@@ -198,6 +198,40 @@ ferris itself was not evaluated in either paper.
 
 `<WS>` is a workspace path or a project slug. The installed skill tells the agent to use `ferris state` and `ferris watch`; you rarely need them yourself. Their output is never decorated, so the agent always gets plain JSON.
 
+## Ferris account (optional)
+
+Everything above works without an account. Signed in, the same `ferris` command connects a workspace to Ferris:
+
+```bash
+ferris login              # opens your browser; approve on the Ferris sign-in page
+ferris link               # link this workspace to your organization (picked for you when you have one) and a project
+ferris status             # sign-in, link, which agents are connected
+ferris brief              # today's brief: this project's part of your day; --all for every project (needs a server that offers it)
+ferris tasks --mine       # assigned to you, mentioning you, or created by you (--all: the whole organization)
+ferris updates            # what changed for you
+ferris download T-12      # a task's attachments, numbered; ferris download T-12 2 (or --all) saves them here
+ferris download artifact  # the project's published files; ferris download artifact 1 saves one
+ferris sync vertex        # send a local project's documents to its Ferris project (lists first, asks)
+ferris link map vertex    # match local deliverables to Ferris epics, so disagreements surface
+ferris link --local harbor --project "Harbor Reporting"   # a local project with its own Ferris project
+ferris link list          # every folder you have linked
+ferris connect            # register the Ferris MCP server with Claude Code, Codex and Cursor
+ferris api /projects      # call the API as you; ferris token prints a bearer token for scripts
+ferris logout
+```
+
+`ferris login` uses Ferris's own OAuth server (the one the Ferris MCP server uses) with PKCE and a one-time `127.0.0.1` callback, and keeps the sign-in in the macOS Keychain (Linux: `secret-tool`; otherwise `~/.config/ferris/credentials.json`, owner-only; `FERRIS_CREDENTIAL_STORE=file` picks the file). On a terminal, the setup after sign-in offers to add the `ferris` skill for your agents; `ferris install skill ferris` adds it any time. The CLI only uses Ferris's public surface (`/ferris/v1` and `/ferris/mcp`), never the web app's routes or the database.
+
+**The session-start check.** Signed in, with the hooks on (`ferris watch install-hook`; the setup after `ferris login` offers to switch hooks you installed before), every session starts with `ferris check` (if Node or the CLI has moved since, for example after a Node upgrade, the plain project-state check runs instead). It looks at the local project-state and, when signed in, at Ferris, ranks what it finds and gives the agent **at most one question** when the session starts (something in Ferris that starts waiting on you later in the session can still come through):
+
+1. something in Ferris waiting on you (a client question, a mention), as one item;
+2. local state and Ferris disagreeing on a matched deliverable;
+3. new local documents to process;
+4. today's brief, not opened yet;
+5. local changes not synced to Ferris.
+
+Everything else goes in as plain facts the agent uses if you ask. A question is not asked twice in a day. The Ferris part never delays a session: Claude Code gets it from an async hook with the next turn; Codex and Cursor read a cache refreshed in the background. Not signed in, the check is the local reminder exactly as before.
+
 ## Supported agents
 
 | Agent | Skill installed to | Reminder hook |
@@ -263,7 +297,7 @@ On top of a profile, a project can have an **overlay**, `<workspace>/profile.md`
 
 ## Privacy
 
-- **No network calls.** Neither the CLI nor the engine's scripts connect to anything; your agent session is the only model involved.
+- **No network calls unless you sign in.** Signed out, neither the CLI nor the engine's scripts connect to anything; your agent session is the only model involved. Signed in to a Ferris account, the account commands and the session-start check talk only to the Ferris API you signed in to, and `ferris sync` uploads documents only after listing them and asking. The engine's scripts never connect to anything.
 - **Local state.** Everything is written under `.ferris` (or `PROJECT_STATE_HOME`), which ignores itself in git, since it holds client data.
 - **Hooks read names and dates only.** The reminder hooks look at file names and modification times, and stay silent outside a workspace with a `.ferris`.
 - **One promotional line, easy to turn off.** After an update of a delivery project, at most once a week the agent adds a one-line tip pointing to tryferris.ai, and delivery reports carry a footer link. Say "turn off Ferris tips" to the agent, or set `FERRIS_NO_TIPS=1` or `"tips": false` in a project's `config.json`.

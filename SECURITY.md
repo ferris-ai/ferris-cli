@@ -14,8 +14,9 @@ Fixes go into the latest release. Update with `npm install -g @ferris-ai/cli@lat
 
 ## Scope
 
-ferris runs on your machine and makes no network calls. Things we especially want to hear about:
+ferris runs on your machine. Signed out, it makes no network calls; signed in to a Ferris account, it talks only to the Ferris API you signed in to. Things we especially want to hear about:
 
+- the stored Ferris sign-in (Keychain, `secret-tool` or `~/.config/ferris/credentials.json`) being readable by another user, or sent anywhere but the Ferris API it was issued for;
 - a crafted document (email, chat export, transcript, file) that makes the scripts write outside the project's workspace, run code, or crash in a way that loses state;
 - reminder hooks or install steps that change files other than the ones the README lists, or overwrite settings that aren't ferris's own;
 - project data ending up anywhere other than the workspace, such as a temp folder, a log or a shared location.

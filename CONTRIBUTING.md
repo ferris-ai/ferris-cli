@@ -62,7 +62,7 @@ The skill's method (its prompts, the checks in `engine.py` and `flatstore.py`, t
 ### Conventions
 
 - **Agent-facing output stays plain.** `ferris state` and `ferris watch` print JSON or plain lines that the agent reads; colors, spinners and boxes appear only for people, on a terminal. Test both when you touch output.
-- **No network calls, no new dependencies.** The CLI and the scripts work offline and without installs. A change that needs either should start as an issue.
+- **No network calls without a sign-in, no new dependencies.** The CLI and the scripts work offline and without installs. Only the Ferris account commands talk to the network, and only to the Ferris API the user signed in to. A change that needs anything more should start as an issue.
 - **Errors say what to do.** An error message names the problem and the command or step that fixes it.
 - **Write for people.** Help text, messages and docs use plain words and short sentences.
 - **Commit messages** start with a type: `feat:`, `fix:`, `docs:` or `chore:`, followed by what the change does, in the present tense (`fix: show a spinner error once on a terminal`).

@@ -3,9 +3,15 @@ import { createWorkspace, nextCard, promptNew } from "./new.js";
 import { CliError, pkg, readMarker, tilde } from "./paths.js";
 import { findPython, runScriptAsync } from "./python.js";
 import { installSkill } from "./skill.js";
-import { banner, box, chooseMany, closePrompts, confirm, fail, info, line, ok, spin, stepBar, ui, warn } from "./ui.js";
+import { banner, box, choose, chooseMany, closePrompts, confirm, fail, info, line, ok, spin, stepBar, ui, warn } from "./ui.js";
+import { openBrowser } from "./auth/oauth.js";
+import { resolveApi } from "./auth/session.js";
+import { loadCredential } from "./auth/store.js";
+import { setupAfterLogin } from "./ferris/onboard.js";
+import { readUserState, writeUserState } from "./ferris/workspace.js";
+import { signIn } from "./login.js";
 
-const STEPS = ["Check", "Agents", "Project", "Reminders"];
+const STEPS = ["Check", "Agents", "Project", "Reminders", "Ferris account"];
 
 /**
  * Install the skill for the given agents with one spinner per folder. On a folder ferris did not make, ask before
@@ -98,7 +104,7 @@ export async function runSetup(args) {
       if (agents.includes("cursor") && (agents.includes("claude") || agents.includes("codex"))) {
         line(`    ${" ".repeat(22)}${ui.dim("Cursor reads it from there too")}`);
       }
-      line(`    ${ui.bold("ferris commands")}       ${ui.dim("the agent runs ferris state … · nothing runs in the background")}`);
+      line(`    ${ui.bold("ferris commands")}       ${ui.dim("the agent runs ferris state … · runs only when the agent asks")}`);
       line(`    ${ui.bold("your data")}             ${ui.dim("stays in .ferris in your workspace (git-ignored)")}`);
       line("");
       if (!talk || (await confirm("Install?"))) await installForAgents(agents, { ask: talk });
@@ -127,7 +133,7 @@ export async function runSetup(args) {
       line(`  When a ${joinLabels(agents, "or")} session starts in this workspace, Ferris can check`);
       line(`  ${ui.bold(tilde(result.cfg.sources[0].path))} and offer an update when new documents landed.`);
       if (agents.includes("claude")) line(`  In Claude Code it also notices documents that land during a session.`);
-      line(ui.dim("  File names and dates only; nothing runs between sessions."));
+      line(ui.dim("  File names and dates only; it runs when a session starts, never on a schedule."));
       line(ui.dim(`  Changes: hook entries in ${agents.map((id) => tilde(hookFileFor(id))).join(", ")}`));
       line(ui.dim("  (this workspace only, kept out of git; Codex has one hook file for all workspaces)"));
       line(ui.dim("  (each backed up first) and one line in .ferris/registry.json"));
@@ -147,6 +153,66 @@ export async function runSetup(args) {
       info(`Reminders come with a project that has a documents folder ${ui.dim("· ferris watch install-hook")}`);
     }
     line("");
+
+    // ---- 5. Ferris account: optional, local only stays the default
+    line(stepBar(STEPS, 4));
+    line("");
+    let api = null;
+    try {
+      api = resolveApi();
+    } catch (e) {
+      warn(`Ferris account skipped: ${e.message}`);
+    }
+    let signed = Boolean(api && loadCredential(api));
+    const prefs = readUserState("prefs") ?? {};
+    if (!api) {
+      // FERRIS_API_URL is not usable; everything above is set up
+    } else if (signed) {
+      ok(`Signed in to Ferris as ${loadCredential(api)?.email ?? "you"} ${ui.dim(`· ${api}`)}`);
+    } else if (!talk) {
+      info(`No Ferris account: everything runs locally · ${ui.accent("ferris login")} adds your Ferris account`);
+    } else if (prefs.account_prompt === "not_now") {
+      info(ui.dim(`Ferris account: not signed in · ${ui.accent("ferris login")} any time`));
+    } else {
+      line("  Everything above works without an account. With a Ferris account, sessions here can also");
+      line("  show your brief, your tasks and what is waiting on you.");
+      line("");
+      for (;;) {
+        const pick = await choose("Ferris account", [
+          { label: "Not now", value: "no", hint: "keep everything local" },
+          { label: "Sign in", value: "in", hint: "opens your browser" },
+          { label: "What's Ferris?", value: "what", hint: "tryferris.ai" },
+        ]);
+        if (pick === "what") {
+          openBrowser("https://tryferris.ai");
+          info("Opened tryferris.ai in your browser");
+          continue;
+        }
+        if (pick === "in") {
+          line("");
+          try {
+            await signIn(api);
+            signed = true;
+          } catch (e) {
+            warn(`Sign-in did not finish (${e.message}) · run ferris login any time`);
+          }
+        } else {
+          writeUserState("prefs", { ...prefs, account_prompt: "not_now", at: new Date().toISOString() });
+          info(`Staying local only · ${ui.accent("ferris login")} any time`);
+        }
+        break;
+      }
+    }
+    line("");
+
+    if (signed && talk) {
+      // the project just created (if any) first, then the signed-in steps, which end with their own summary
+      if (result) {
+        line(nextCard(result, agents));
+        line("");
+      }
+      return setupAfterLogin(api);
+    }
 
     // ---- done
     const agentName = agents.length ? joinLabels(agents.filter((a) => a !== "cursor" || agents.length === 1)) : "your agent";

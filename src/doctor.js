@@ -4,6 +4,8 @@ import { AGENT_IDS, AGENTS, detectAgents, hookWhere } from "./agents.js";
 import { bundledSkillDir, findStateHome, pkg, projectsDir, readMarker, scriptsSkillDir, SKILL_NAME, tilde } from "./paths.js";
 import { listProfiles } from "./profiles.js";
 import { findPython } from "./python.js";
+import { resolveApi } from "./auth/session.js";
+import { loadCredential, storeLabel } from "./auth/store.js";
 import { fail, info, line, ok, spin, ui, warn } from "./ui.js";
 
 export async function runDoctor() {
@@ -54,6 +56,16 @@ export async function runDoctor() {
     bad(e.message);
   }
   line("");
+
+  // Ferris account: read the stored sign-in only, no network
+  try {
+    const api = resolveApi();
+    const c = loadCredential(api);
+    if (c) info(`Ferris: signed in as ${c.email || c.user_id} ${ui.dim(`· ${api} · ${storeLabel()}`)}`);
+    else info(`Ferris: not signed in ${ui.dim("· optional · ferris login")}`);
+  } catch (e) {
+    info(`Ferris: ${ui.dim(e.message)}`);
+  }
 
   const profiles = listProfiles();
   info(`Profiles: ${profiles.map((p) => (p.broken ? ui.err(p.name) : p.name)).join(", ")}`);

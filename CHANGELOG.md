@@ -4,6 +4,21 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+### Added
+
+- A Ferris account, optional: everything else keeps working without one. `ferris login` signs in through your browser (OAuth with PKCE) and keeps the sign-in in the macOS Keychain (Linux: `secret-tool`; otherwise an owner-only file); `ferris logout`, `ferris whoami` and `ferris status` go with it.
+- `ferris link`: link a workspace, or a local project on its own, to a Ferris organization and project. `ferris link map` matches local deliverables to Ferris epics, so disagreements show up.
+- `ferris brief`, `ferris updates`, `ferris tasks`, `ferris task`, `ferris comment` and `ferris search`: your brief, what changed, tasks and their comments, and what the project knows, from the terminal.
+- `ferris download`: save a task's attachments (reference files, drafts at their latest version, published files) or the project's published files to this machine. `ferris task` lists a task's attachments.
+- `ferris flow`: go through your Flow cards one at a time and answer them, including "Not needed".
+- `ferris sync`: send a local project's documents to its Ferris project. It lists them first, asks, and sends only files Ferris does not have yet; a file that changed since it was sent is listed so you can replace it in the app.
+- `ferris connect` registers the Ferris MCP server with Claude Code, Codex and Cursor; `ferris api` and `ferris token` call Ferris as you from scripts; `ferris install skill ferris` installs the `ferris` skill for the signed-in commands.
+- Signed in, the session-start check ranks what waits on you in Ferris with the local reminders and gives the agent at most one question at session start. Each message also brings news from Ferris once, the tasks it names, and documents Ferris does not have yet.
+
+### Changed
+
+- The no-network promise now holds when you are signed out. Signed in, the account commands and the session-start check talk to the Ferris API you signed in to; the project-state scripts still never connect to anything.
+
 ## [0.1.0]
 
 First public release.
