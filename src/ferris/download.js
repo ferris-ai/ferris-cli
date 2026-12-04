@@ -8,10 +8,11 @@ import { pipeline } from "node:stream/promises";
 import { parseArgs } from "node:util";
 import { CliError } from "../paths.js";
 import { info, line, ok, ui } from "../ui.js";
-import { callTool, listOf } from "./client.js";
+import { callTool, listOf, rest } from "./client.js";
 import { needSignIn } from "./commands.js";
 import { projectFor, taskId } from "./task.js";
 import { readLink } from "./workspace.js";
+import { fmtDate } from "./format.js";
 
 export const DOWNLOAD_HELP = `ferris download <T-123> [FILE]... [--all] [--out DIR] [--force] [--project NAME] [--json]
   A task's attachments: reference files, drafts (their latest saved version) and published files. With no FILE it
@@ -23,7 +24,6 @@ Files are saved in the current folder, or --out DIR. An existing file is not rep
 
 const KINDS = { input_file: "file", draft_artifact: "draft", promoted_artifact: "published" };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const fmtDate = (d) => (d ? String(d).slice(0, 10) : "");
 
 /** A file name that stays inside the target folder: no path parts, no control characters. */
 export function safeName(name, fallback = "download") {
@@ -73,7 +73,8 @@ async function save(url, dest) {
     const why = text && !text.startsWith("<") ? `: ${text.slice(0, 200)}` : "";
     throw new CliError(`could not download ${path.basename(dest)} (${res.status})${why}`);
   }
-  const part = `${dest}.part`;
+  // a hidden name of its own: never someone's file, and not mistaken for the finished one
+  const part = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.${Date.now()}.part`);
   try {
     await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(part, { mode: 0o600 }));
     fs.renameSync(part, dest);
@@ -101,22 +102,31 @@ function destinations(picked, dir, force) {
 async function saveAll(picked, values, linkFor) {
   const dir = path.resolve(values.out ?? ".");
   fs.mkdirSync(dir, { recursive: true });
-  const dests = destinations(picked, dir, values.force);
   const saved = [];
-  for (const [i, p] of picked.entries()) {
-    const link = await linkFor(p.item);
-    if (!link?.url) throw new CliError(`Ferris gave no download link for ${p.name}`);
-    const bytes = await save(link.url, dests[i]);
-    saved.push({ id: p.item.id, filename: path.basename(dests[i]), path: dests[i], bytes });
-    if (!values.json) ok(`Saved ${path.relative(process.cwd(), dests[i]) || dests[i]} ${ui.dim(`(${fmtSize(bytes)})`)}`);
+  try {
+    const dests = destinations(picked, dir, values.force);
+    for (const [i, p] of picked.entries()) {
+      const link = await linkFor(p.item);
+      if (!link?.url) throw new CliError(`Ferris gave no download link for ${p.name}`);
+      const bytes = await save(link.url, dests[i]);
+      saved.push({ id: p.item.id, filename: path.basename(dests[i]), path: dests[i], bytes });
+      if (!values.json) ok(`Saved ${path.relative(process.cwd(), dests[i]) || dests[i]} ${ui.dim(`(${fmtSize(bytes)})`)}`);
+    }
+  } catch (e) {
+    // what did land on disk is still reported, so a script knows which files it has
+    if (values.json) line(JSON.stringify({ files: saved, error: e.message }, null, 1));
+    throw e;
   }
   if (values.json) line(JSON.stringify({ files: saved }, null, 1));
   return 0;
 }
 
-/** A task's attachments, as list_task_attachments gives them. */
+/**
+ * A task's attachments, as list_task_attachments gives them. The lists use the REST routes; download links stay on
+ * the MCP tools, which record the link as made by this OAuth client (the REST routes don't pass it on yet).
+ */
 export async function taskAttachments(api, projectId, id) {
-  return listOf(await callTool(api, "list_task_attachments", { project_id: projectId, task_id: id }), "attachments");
+  return listOf(await rest(api, `/projects/${projectId}/tasks/${id}/attachments`), "attachments");
 }
 
 /** The numbered attachment lines `ferris task` and `ferris download` print. */
@@ -144,8 +154,8 @@ export async function runDownload(args) {
   const [first, ...refs] = positionals;
 
   if (first.toLowerCase() === "artifact" || first.toLowerCase() === "artifacts") {
-    const args = { project_id: project.id, limit: 50, ...(values.format ? { format: values.format.replace(/^\./, "").toLowerCase() } : {}) };
-    const items = listOf(await callTool(api, "list_generated_artifacts", args), "artifacts");
+    const query = { limit: 50, ...(values.format ? { format: values.format.replace(/^\./, "").toLowerCase() } : {}) };
+    const items = listOf(await rest(api, `/projects/${project.id}/artifacts`, { query }), "artifacts");
     if (!refs.length && !values.all) {
       if (values.json) return line(JSON.stringify({ artifacts: items }, null, 1)), 0;
       if (!items.length) return info(`No published files in ${project.name}`), 0;
@@ -156,7 +166,7 @@ export async function runDownload(args) {
       return 0;
     }
     const picked = (values.all ? items : pick(items, refs, (a) => [a.name, a.filename])).map((item) => ({ item, name: item.filename || item.name }));
-    if (!picked.length) return info(`No published files in ${project.name}`), 0;
+    if (!picked.length) return values.json ? line(JSON.stringify({ files: [] })) : info(`No published files in ${project.name}`), 0;
     return saveAll(picked, values, (a) => callTool(api, "get_artifact_download_url", { project_id: project.id, artifact_id: a.id, expires_in_minutes: 5 }));
   }
 
@@ -172,6 +182,6 @@ export async function runDownload(args) {
     return 0;
   }
   const picked = (values.all ? items : pick(items, refs, (a) => [a.filename, a.label])).map((item) => ({ item, name: item.filename || item.label }));
-  if (!picked.length) return info(`${ref} has no attachments`), 0;
+  if (!picked.length) return values.json ? line(JSON.stringify({ files: [] })) : info(`${ref} has no attachments`), 0;
   return saveAll(picked, values, (a) => callTool(api, "get_attachment_download_url", { project_id: project.id, task_id: id, attachment_id: a.id, expires_in_minutes: 5 }));
 }

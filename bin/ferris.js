@@ -1,6 +1,12 @@
 #!/usr/bin/env node
 import { main } from "../src/cli.js";
 
+// a reader that stops early (ferris changes | head) closes the pipe: stop quietly instead of crashing on the next write
+process.stdout.on("error", (e) => {
+  if (e.code === "EPIPE") process.exit(0);
+  throw e;
+});
+
 main(process.argv.slice(2)).then(
   (code) => {
     process.exitCode = code ?? 0;

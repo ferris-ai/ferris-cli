@@ -209,16 +209,44 @@ ferris status             # sign-in, link, which agents are connected
 ferris brief              # today's brief: this project's part of your day; --all for every project (needs a server that offers it)
 ferris tasks --mine       # assigned to you, mentioning you, or created by you (--all: the whole organization)
 ferris updates            # what changed for you
+ferris flow               # the cards waiting on you, one at a time, with their buttons; --list shows them all
 ferris download T-12      # a task's attachments, numbered; ferris download T-12 2 (or --all) saves them here
+ferris task new "Send the field list" --deliverable integration --owner me --due 2026-12-05
+ferris task T-12 --owner Sam --due 2026-12-08   # change a task (read it first); --status cancelled --reason "..." cancels it
+ferris plan               # milestones, deliverables by workstream with progress notes, requirements
+ferris deliverable integration --status blocked   # also: ferris milestone, ferris requirement NAME --done
+ferris milestone go-live  # its date, days left, and what is left on each of its deliverables (owners, blocked tasks)
+ferris deliverable "Old scope" --cancel --yes   # cancel a deliverable or milestone; a requirement: --status withdrawn
+ferris deps --open        # requirements → the deliverables that meet them → task counts, like the app's Dependencies view
+ferris people             # who is on the project: the names --owner and --mention take
+ferris people add riley    # put a member of your organization on the project; ferris invite EMAIL [--role R] invites one
+ferris contact add "Jordan Lee" --email jordan@client.example   # a client contact on the project
+ferris tasks --planned    # tasks Ferris planned that nobody committed to yet; ferris task T-12 --commit commits one
+ferris task T-12 --blockers   # what it waits on and what it blocks; --history: its changes, with who made them
+ferris attach T-12 notes.pdf --label "Field list"   # attach a file to a task (up to 50 MB)
+ferris upload minutes.md sow.pdf   # send files to the project's documents, like adding them in the app's Library
+ferris task new "Send the tax samples" --client Jordan   # a client's task on the portal, waiting for a person to review and send it
+ferris task T-12 --requests   # what a client's task asks them, round by round, and their answers
+ferris task T-12 --ask "Jordan, please send the signed memo." --question "file: The signed memo"   # before it is sent
+ferris task T-12 --send   # send it to Jordan, as you (asks first)
+ferris task T-12 --ask "And the 2025 memo?"   # once Jordan answered: a follow-up that goes out right away
+ferris changes --since monday   # what changed in the plan: item, field, old → new, who and when
+ferris research "tax codes" --org   # the project, its software banks and the organization, grouped by source
+ferris forecast --what-if "T-12 lands a week late"   # finish dates and odds, before and after; the plan is not changed
+ferris project goal "Tax every product, posted to the ERP"   # no text: show it
+ferris project new "Phase Two" --client Meridian   # a draft project, linked here and opened in the app for its kickoff
 ferris download artifact  # the project's published files; ferris download artifact 1 saves one
-ferris sync vertex        # send a local project's documents to its Ferris project (lists first, asks)
-ferris link map vertex    # match local deliverables to Ferris epics, so disagreements surface
+ferris sync vertex        # send a local project's new and changed documents to its Ferris project (lists first, asks)
+ferris link --sync on     # send them on their own from now on (ferris link asks once; --sync off stops it)
+ferris link map vertex    # match local deliverables to Ferris's, so disagreements surface
 ferris link --local harbor --project "Harbor Reporting"   # a local project with its own Ferris project
 ferris link list          # every folder you have linked
 ferris connect            # register the Ferris MCP server with Claude Code, Codex and Cursor
 ferris api /projects      # call the API as you; ferris token prints a bearer token for scripts
 ferris logout
 ```
+
+The project commands (`tasks`, `task`, `plan`, `deliverable`, `milestone`, `requirement`, `deps`, `changes`, `research`, `forecast`, `people` and the writes) take `--json`, which prints one object with ids and the T-numbers and names people use, plus `next`: the commands that make sense from that result (`[{command, why}]`). The text output ends with the same as `Next:` lines.
 
 `ferris login` uses Ferris's own OAuth server (the one the Ferris MCP server uses) with PKCE and a one-time `127.0.0.1` callback, and keeps the sign-in in the macOS Keychain (Linux: `secret-tool`; otherwise `~/.config/ferris/credentials.json`, owner-only; `FERRIS_CREDENTIAL_STORE=file` picks the file). On a terminal, the setup after sign-in offers to add the `ferris` skill for your agents; `ferris install skill ferris` adds it any time. The CLI only uses Ferris's public surface (`/ferris/v1` and `/ferris/mcp`), never the web app's routes or the database.
 
@@ -229,6 +257,8 @@ ferris logout
 3. new local documents to process;
 4. today's brief, not opened yet;
 5. local changes not synced to Ferris.
+
+**Sending documents to Ferris.** `ferris link` (and `ferris project new`) asks once whether to send the local projects' documents to the Ferris project on their own; off a terminal, `--sync on` or `--sync off` answers it, and `ferris link --sync on|off` changes it later. The answer is kept in `.ferris/link.json` as `auto_sync`. With a yes, the documents waiting go up right away (for `ferris project new`, as the kickoff's files, before the app opens), and from then on the session hooks send new and changed files in the background and the agent hears once what was sent. Ferris then holds the project's state, so items 2, 3 and 5 above are not raised. Without a yes, nothing is sent: the agent offers `ferris sync` when new or changed documents arrive, once per new set. Either way, the source folders are read directly; a changed file replaces its document in Ferris; a file Ferris refuses (over 20 MB, say) is reported once and tried again only after it changes; and a sign-in or network failure stops the send, says so once, and the next one carries on where it stopped.
 
 Everything else goes in as plain facts the agent uses if you ask. A question is not asked twice in a day. The Ferris part never delays a session: Claude Code gets it from an async hook with the next turn; Codex and Cursor read a cache refreshed in the background. Not signed in, the check is the local reminder exactly as before.
 
@@ -297,7 +327,7 @@ On top of a profile, a project can have an **overlay**, `<workspace>/profile.md`
 
 ## Privacy
 
-- **No network calls unless you sign in.** Signed out, neither the CLI nor the engine's scripts connect to anything; your agent session is the only model involved. Signed in to a Ferris account, the account commands and the session-start check talk only to the Ferris API you signed in to, and `ferris sync` uploads documents only after listing them and asking. The engine's scripts never connect to anything.
+- **No network calls unless you sign in.** Signed out, neither the CLI nor the engine's scripts connect to anything; your agent session is the only model involved. Signed in to a Ferris account, the account commands and the session-start check talk only to the Ferris API you signed in to, and documents go up only after you say yes: per `ferris sync`, or once for the workspace when linking. The engine's scripts never connect to anything.
 - **Local state.** Everything is written under `.ferris` (or `PROJECT_STATE_HOME`), which ignores itself in git, since it holds client data.
 - **Hooks read names and dates only.** The reminder hooks look at file names and modification times, and stay silent outside a workspace with a `.ferris`.
 - **One promotional line, easy to turn off.** After an update of a delivery project, at most once a week the agent adds a one-line tip pointing to tryferris.ai, and delivery reports carry a footer link. Say "turn off Ferris tips" to the agent, or set `FERRIS_NO_TIPS=1` or `"tips": false` in a project's `config.json`.

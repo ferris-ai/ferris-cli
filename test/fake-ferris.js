@@ -29,7 +29,26 @@ export function sampleData() {
       ],
       "p-other": [{ id: "o1", task_number: 7, title: "Board pack draft", status: "review", priority: "medium", assignees: [{ actor_id: "a-dana2" }], created_by_actor_id: "x" }],
     },
-    epics: { "p-vertex": [{ id: "e1", title: "Taxability matrix", status: "completed" }, { id: "e2", title: "Integration design", status: "in_progress" }] },
+    deliverables: {
+      "p-vertex": [
+        { id: "e1", title: "Taxability matrix", status: "completed", workstream_id: "w1", due_date: "2026-11-20", progress_note: "Signed off by Meridian on Nov 18." },
+        { id: "e2", title: "Integration design", status: "in_progress", workstream_id: "w2", due_date: "2026-12-10", progress_note: "Waiting on the ERP field list." },
+        { id: "e3", title: "Old scope", status: "cancelled" },
+      ],
+    },
+    workstreams: { "p-vertex": [{ id: "w1", name: "Tax content" }, { id: "w2", name: "Integration" }] },
+    milestones: {
+      "p-vertex": [
+        { id: "m1", name: "Go-live", status: "planned", target_date: "2026-12-15", date_source: "client", deliverable_ids: ["e2"], progress_note: "On track if the field list lands this week." },
+        { id: "m2", name: "Design sign-off", status: "met", target_date: "2026-11-21" },
+      ],
+    },
+    requirements: {
+      "p-vertex": [
+        { id: "r1", title: "Tax every taxable product", status: "confirmed", requirement_type: "business", sort_order: 1 },
+        { id: "r2", title: "Post tax to the ERP", status: "done", met_at: "2026-11-25", sort_order: 2 },
+      ],
+    },
     updates: [
       { type: "client_question", date: "2026-11-11", project_id: "p-vertex", project_name: "Vertex Rollout", task_id: "t3", task_number: 3, title: "Confirm go-live date", reason: "Meridian asked for the date", url: "https://app.example/t3" },
       { type: "assigned", date: "2026-11-10", project_id: "p-other", project_name: "Harbor Reporting", task_id: "o1", task_number: 7, title: "Board pack draft", reason: "assigned to you" },
@@ -37,7 +56,6 @@ export function sampleData() {
     nextActions: { "p-vertex": { focus: [{ task_id: "t1", task_number: 1, title: "Map the tax codes", reason: "unblocks 3 tasks" }], continue: [] } },
     brief: null, // set to an object (and briefPrepSteps) to offer the brief routes
     briefPrepSteps: 0,
-    newRoutes: false, // true: /me/recent-updates, /projects/{id}/next-actions and is_you on actors, as newer servers have
     you: { "p-vertex": "a-dana", "p-other": "a-dana2" },
     flow: null, // set to { projectId: [cards] } to offer the Flow routes; a card's digest null means "being prepared"
     flowDigests: {}, // task id -> digest that appears once flowPrepReads reads have passed
@@ -67,6 +85,21 @@ export function sampleData() {
       "d2222222-2222-4222-8222-222222222222": "status bytes",
     },
     expiredLinks: false, // true: every /d/ link answers 410, as an expired one does
+    // task relations and deliverable relations: {id, source_*_id, target_*_id, relation_type}
+    taskRelations: [],
+    deliverableRelations: [],
+    // task id -> changes, newest first; plan kind -> changes
+    taskChanges: {},
+    planChanges: {},
+    banks: { "p-vertex": [{ name: "vertex-docs", display_name: "Vertex O Series" }] },
+    bankResults: { "vertex-docs": [{ text: "Tax codes map to product classes in the Vertex O Series.", title: "Vertex docs: Tax codes" }] },
+    orgKnowledge: [{ text: "Our tax practice maps codes per product family.", title: "Practice handbook" }],
+    orgContextDenied: false,
+    forecast: null, // set to the forecast object the route returns
+    whatIf: null,
+    orgMembers: { "org-1": [{ user_id: "user-1", name: "Dana Dev", email: "dev@example.test", role: "owner" }, { user_id: "user-2", name: "Riley Park", email: "riley@example.test", role: "member" }] },
+    accounts: { "org-1": [{ id: "acc-1", name: "Meridian" }] },
+    accountContacts: { "acc-1": [{ id: "ac-1", first_name: "Jordan", last_name: "Lee", email: "jordan@meridian.example" }] },
   };
 }
 
@@ -150,6 +183,7 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
     }
 
     if (u.pathname === "/ferris/mcp" && req.method === "POST") {
+      st.mcpCalls = (st.mcpCalls ?? 0) + 1;
       const msg = JSON.parse(body);
       if (!msg.id && msg.id !== 0) return res.writeHead(202).end();
       const reply = (result) => json(200, { jsonrpc: "2.0", id: msg.id, result }, msg.method === "initialize" ? { "mcp-session-id": "sess-1" } : {});
@@ -205,26 +239,209 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
       return res.writeHead(200, { "content-type": "application/octet-stream" }).end(bytes);
     }
     if (u.pathname === "/ferris/v1/organizations") return json(200, data.orgs);
-    if (u.pathname === "/ferris/v1/projects") {
+    if (u.pathname === "/ferris/v1/projects" && req.method === "GET") {
+      st.projectListReads = (st.projectListReads ?? 0) + 1;
       const all = data.projects;
       const limit = Number(u.searchParams.get("limit") || 50);
       const offset = Number(u.searchParams.get("offset") || 0);
       return json(200, { projects: all.slice(offset, offset + limit), count: Math.min(limit, all.length - offset), total: all.length, has_more: offset + limit < all.length });
     }
+    // ---- the plan and people routes the CLI's plan and people commands use
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/commit$/)) && req.method === "POST") {
+      const t = (data.tasks[m[1]] ?? []).find((x) => x.id === m[2]);
+      if (!t) return json(404, { detail: "Task not found" });
+      st.commits = [...(st.commits ?? []), m[2]];
+      t.commitment = "committed";
+      return json(200, { ...t, project_id: m[1] });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/relations$/))) {
+      const rels = data.taskRelations.filter((r) => r.source_task_id === m[2] || r.target_task_id === m[2]);
+      st.relationReads = [...(st.relationReads ?? []), m[2]];
+      return json(200, { relations: rels, count: rels.length });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/changes$/))) {
+      st.changeQueries = [...(st.changeQueries ?? []), { task_id: m[2], ...Object.fromEntries(u.searchParams) }];
+      const since = u.searchParams.get("since");
+      const rows = (data.taskChanges[m[2]] ?? []).filter((c) => !since || c.created_at >= since);
+      return json(200, { changes: rows, count: rows.length });
+    }
+    // the REST lists of attachments and published files: the same payloads as their MCP tools
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/attachments$/)) && req.method === "GET") {
+      if (!(data.tasks[m[1]] ?? []).some((x) => x.id === m[2])) return json(404, { detail: `Task not found in this project: ${m[2]}` });
+      return json(200, { attachments: data.attachments[m[2]] ?? [] });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/artifacts$/))) {
+      const all = data.artifacts[m[1]] ?? [];
+      const format = u.searchParams.get("format");
+      if (format && !["pdf", "docx", "pptx", "xlsx", "csv", "md", "html", "txt"].includes(format)) return json(400, { detail: "'format' must be one of pdf, docx, pptx, xlsx, csv, md, html, txt" });
+      const arts = format ? all.filter((x) => x.filename.endsWith(`.${format}`)) : all;
+      return json(200, { artifacts: arts, count: arts.length, has_more: false });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/attachments$/)) && req.method === "POST") {
+      const name = (body.match(/name="file"; filename="([^"]+)"/) || [])[1];
+      const label = (body.match(/name="label"\r\n\r\n([^\r]*)/) || [])[1];
+      st.attached = [...(st.attached ?? []), { task_id: m[2], name, label, bytes: raw.length }];
+      return json(200, { id: "att-new", task_id: m[2], comment_id: null, label: label ?? null, created_at: "2026-12-03T10:00:00Z", type: "input_file", filename: name });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/changes\/([^/]+)$/))) {
+      st.planChangeQueries = [...(st.planChangeQueries ?? []), { kind: m[2], ...Object.fromEntries(u.searchParams) }];
+      if (data.planChangesDown?.includes(m[2])) return json(500, { detail: "change history unavailable" });
+      const since = u.searchParams.get("since");
+      const rows = (data.planChanges[m[2]] ?? []).filter((c) => !since || Date.parse(c.created_at) >= Date.parse(since));
+      return json(200, { changes: rows, count: rows.length });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/software-banks$/))) {
+      st.bankListReads = (st.bankListReads ?? 0) + 1;
+      return json(200, { banks: data.banks[m[1]] ?? [], project_id: m[1] });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/software-context$/))) {
+      st.bankSearches = [...(st.bankSearches ?? []), Object.fromEntries(u.searchParams)];
+      const results = data.bankResults[u.searchParams.get("bank")] ?? [];
+      return json(200, { results, result_count: results.length });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/organizations\/([^/]+)\/context$/))) {
+      st.orgSearches = [...(st.orgSearches ?? []), { org: m[1], ...Object.fromEntries(u.searchParams) }];
+      if (data.orgContextDenied) return json(403, { detail: "Organization members only" });
+      return json(200, { results: data.orgKnowledge, result_count: data.orgKnowledge.length, organization_id: m[1] });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/forecast$/))) {
+      return data.forecast ? json(200, data.forecast) : json(404, { detail: "This project has no forecast and no tasks yet." });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/forecast\/what-if$/)) && req.method === "POST") {
+      st.whatIfs = [...(st.whatIfs ?? []), JSON.parse(body)];
+      return json(200, data.whatIf ?? {});
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/organizations\/([^/]+)\/invitations$/)) && req.method === "POST") {
+      const b = JSON.parse(body);
+      st.invites = [...(st.invites ?? []), { org: m[1], ...b }];
+      return json(200, { invitation_id: "inv-1", email: b.email, role: b.role ?? "member" });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/organizations\/([^/]+)\/members$/))) {
+      return json(200, { members: data.orgMembers[m[1]] ?? [], count: (data.orgMembers[m[1]] ?? []).length });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/organizations\/([^/]+)\/accounts$/))) {
+      return json(200, { accounts: data.accounts[m[1]] ?? [], count: 0 });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/accounts\/([^/]+)\/contacts$/))) {
+      if (req.method === "POST") {
+        const b = JSON.parse(body);
+        st.newContacts = [...(st.newContacts ?? []), { account: m[1], ...b }];
+        return json(200, { id: "ac-new", ...b });
+      }
+      return json(200, { contacts: data.accountContacts[m[1]] ?? [], count: 0 });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/contacts$/)) && req.method === "POST") {
+      const b = JSON.parse(body);
+      st.projectContacts = [...(st.projectContacts ?? []), { project: m[1], ...b }];
+      return json(200, { project_id: m[1], ...b });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/members$/)) && req.method === "POST") {
+      const b = JSON.parse(body);
+      st.memberAdds = [...(st.memberAdds ?? []), { project: m[1], ...b }];
+      (data.members[m[1]] ??= []).push({ user_id: b.user_id });
+      return json(200, { project_id: m[1], user_id: b.user_id });
+    }
+    if (u.pathname === "/ferris/v1/projects" && req.method === "POST") {
+      const b = JSON.parse(body);
+      st.newProjects = [...(st.newProjects ?? []), b];
+      const p = { id: `p-new-${st.newProjects.length}`, name: b.name, organization_id: b.organization_id, project_lifecycle: "draft", ...(b.account_id ? { account_id: b.account_id } : {}) };
+      data.projects.push(p);
+      return json(200, { project: p, app_url: `${base}/app/projects/${p.id}` });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)$/)) && req.method === "PATCH") {
+      const p = data.projects.find((x) => x.id === m[1]);
+      if (!p) return json(404, { detail: "Project not found or you do not have access" });
+      const b = JSON.parse(body);
+      st.projectPatches = [...(st.projectPatches ?? []), { id: m[1], ...b }];
+      Object.assign(p, b);
+      return json(200, p);
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/deliverables\/([^/]+)\/relations$/))) {
+      st.deliverableRelationReads = [...(st.deliverableRelationReads ?? []), m[2]];
+      const rels = data.deliverableRelations.filter((r) => r.source_deliverable_id === m[2] || r.target_deliverable_id === m[2]);
+      return json(200, { relations: rels, count: rels.length });
+    }
     if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/members$/))) return json(200, { members: data.members[m[1]] ?? [], count: 0 });
     if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/actors$/))) {
-      const actors = (data.actors[m[1]] ?? []).map((a) => (data.newRoutes ? { ...a, is_you: a.actor_id === data.you[m[1]] } : a));
+      st.actorReads = (st.actorReads ?? 0) + 1;
+      const actors = (data.actors[m[1]] ?? []).map((a) => ({ ...a, is_you: a.actor_id === data.you[m[1]] }));
       return json(200, { actors, count: actors.length });
     }
-    if (data.newRoutes && u.pathname === "/ferris/v1/me/recent-updates") {
+    if (u.pathname === "/ferris/v1/me/recent-updates") {
       const pid = u.searchParams.get("project_id");
       const ups = data.updates.filter((x) => !pid || x.project_id === pid);
       return json(200, { since: "2026-11-09", updates: ups, count: ups.length, has_more: false });
     }
-    if (data.newRoutes && (m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/next-actions$/))) {
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/next-actions$/))) {
+      st.nextActionReads = (st.nextActionReads ?? 0) + 1;
       return json(200, data.nextActions[m[1]] ?? { focus: [], continue: [] });
     }
-    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/epics$/))) return json(200, { epics: data.epics[m[1]] ?? [], count: 0 });
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)$/)) && req.method === "GET") {
+      const p = data.projects.find((x) => x.id === m[1]);
+      return p ? json(200, p) : json(404, { detail: "Project not found or you do not have access" });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/(deliverables|milestones|workstreams|requirements)(?:\/([^/]+))?$/))) {
+      if (data.goneProjects?.includes(m[1])) return json(404, { detail: "Project not found or you do not have access" });
+      const rows = (data[m[2]][m[1]] ??= []);
+      if (!m[3]) return json(200, { [m[2]]: rows, count: rows.length });
+      const row = rows.find((x) => x.id === m[3]);
+      if (!row) return json(404, { detail: "Not found" });
+      if (req.method === "PATCH") {
+        const patch = JSON.parse(body);
+        st.planPatches = [...(st.planPatches ?? []), { kind: m[2], id: m[3], ...patch }];
+        Object.assign(row, patch);
+      }
+      if (req.method === "DELETE") {
+        st.planDeletes = [...(st.planDeletes ?? []), { kind: m[2], id: m[3] }];
+        row.status = "cancelled";
+      }
+      return json(200, row);
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/request$/)) && req.method === "PUT") {
+      // like the real route: only a client's task (a contact its one Responsible) carries a request
+      const t = (data.tasks[m[1]] ?? []).find((x) => x.id === m[2]);
+      const contacts = new Set((data.actors[m[1]] ?? []).filter((a) => a.actor_type === "contact").map((a) => a.actor_id));
+      if (!t?.assignees?.some((a) => a.raci_role === "responsible" && contacts.has(a.actor_id))) {
+        return json(400, { detail: "Only a client's task carries a request: make the client contact its one Responsible first." });
+      }
+      const b = JSON.parse(body);
+      const reqs = ((data.requests ??= {})[m[2]] ??= { current_round: null, rounds: [] });
+      const cur = reqs.rounds.find((x) => x.round === reqs.current_round);
+      // on a task the client has, the write is a follow-up: the next round goes out, once they've answered
+      if (t.portal_task_state === "sent") {
+        if (!cur?.responses?.length) return json(400, { detail: "The client hasn't answered this round yet: wait for their answer, then ask a follow-up" });
+        const round = { round: (cur?.round ?? 0) + 1, ask: b.ask ?? null, questions: b.questions ?? [], sent_at: "2026-12-01T10:00:00Z", responses: [] };
+        reqs.rounds.push(round);
+        reqs.current_round = round.round;
+        st.requestWrites = [...(st.requestWrites ?? []), { task_id: m[2], ...b }];
+        return json(200, { task_id: m[2], round: round.round, ask: round.ask, questions: round.questions, sent: true });
+      }
+      if (cur?.sent_at) return json(400, { detail: "This round has already gone to the client: a person changes it on the task." });
+      st.requestWrites = [...(st.requestWrites ?? []), { task_id: m[2], ...b }];
+      const round = cur ?? { round: 1, ask: null, questions: [], sent_at: null, responses: [] };
+      if (!cur) reqs.rounds.push(round), (reqs.current_round = 1);
+      if ("ask" in b) round.ask = b.ask;
+      if ("questions" in b) round.questions = b.questions;
+      return json(200, { task_id: m[2], round: round.round, ask: round.ask, questions: round.questions });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/request\/send$/)) && req.method === "POST") {
+      const t = (data.tasks[m[1]] ?? []).find((x) => x.id === m[2]);
+      const reqs = data.requests?.[m[2]];
+      const cur = reqs?.rounds.find((x) => x.round === reqs.current_round);
+      if (t && !(cur?.ask || cur?.questions?.length)) return json(400, { detail: "It asks the client nothing yet: write the ask or questions first" });
+      // like the real send: staged (or taken back), agreed and open
+      if (!t || !["needs_review", "ready_to_send"].includes(t.portal_task_state) || (t.commitment ?? "committed") !== "committed" || ["completed", "cancelled"].includes(t.status)) {
+        return json(409, { detail: "That task cannot be sent. It must be staged for review first, and it may already be live in the portal." });
+      }
+      t.portal_task_state = "sent";
+      cur.sent_at = "2026-12-01T09:00:00Z";
+      st.sends = [...(st.sends ?? []), m[2]];
+      return json(200, { task_id: m[2], portal_task_state: "sent" });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/requests$/))) {
+      const t = (data.tasks[m[1]] ?? []).find((x) => x.id === m[2]);
+      return json(200, { task_id: m[2], portal_task_state: t?.portal_task_state ?? null, ...(data.requests?.[m[2]] ?? { current_round: null, rounds: [] }) });
+    }
     if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/comments$/))) {
       st.comments ??= [];
       if (req.method === "POST") {
@@ -241,19 +458,36 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
         const patch = JSON.parse(body);
         st.patches ??= [];
         st.patches.push({ task_id: m[2], ...patch });
-        Object.assign(t, { status: patch.status ?? t.status });
+        const { resolution, reason, ...fields } = patch;
+        Object.assign(t, fields);
       }
-      return json(200, { ...t, project_id: m[1], description: "Map each product to its Vertex tax code." });
+      // like the real route: the task read leaves out portal_task_state
+      const { portal_task_state, ...shown } = t;
+      return json(200, { ...shown, project_id: m[1], description: "Map each product to its Vertex tax code." });
+    }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks$/)) && req.method === "POST") {
+      const b = JSON.parse(body);
+      const rows = (data.tasks[m[1]] ??= []);
+      const t = { id: `t-new-${rows.length + 1}`, task_number: 100 + rows.length, status: "pending", created_by_actor_id: data.you[m[1]], ...b };
+      rows.push(t);
+      st.created = [...(st.created ?? []), b];
+      return json(200, { ...t, project_id: m[1] });
     }
     if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks$/))) {
+      st.taskLists = [...(st.taskLists ?? []), Object.fromEntries(u.searchParams)];
       const status = u.searchParams.getAll("status");
+      const del = u.searchParams.get("deliverable_id");
       const mentioned = u.searchParams.get("mentioned_actor_id");
       const tasks = (data.tasks[m[1]] ?? [])
         // like the real route: one kind at a time (general by default), and no cancelled tasks unless asked
         .filter((t) => (t.kind ?? "general") === (u.searchParams.get("kind") || "general"))
         .filter((t) => (status.length ? status.includes(t.status) : t.status !== "cancelled"))
         .filter((t) => !mentioned || (t.mentions || []).includes(mentioned))
-        .map(({ mentions, ...t }) => ({ ...t, project_id: m[1] }));
+        .filter((t) => !del || t.deliverable_id === del)
+        // an older server (noCommitment) ignores the filter, as FastAPI ignores an unknown query parameter
+        .filter((t) => data.noCommitment || !u.searchParams.get("commitment") || (t.commitment ?? "committed") === u.searchParams.get("commitment"))
+        // like the real route: every row carries its commitment
+        .map(({ mentions, ...t }) => ({ ...t, ...(data.noCommitment ? {} : { commitment: t.commitment ?? "committed" }), project_id: m[1] }));
       // like the real route: limit/offset pages, no has_more
       const limit = Number(u.searchParams.get("limit") || 50);
       const offset = Number(u.searchParams.get("offset") || 0);
@@ -262,13 +496,36 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
     }
     if (u.pathname === "/ferris/v1/documents" && req.method === "POST") {
       const name = (body.match(/filename="([^"]+)"/) || [])[1];
-      const project = (body.match(/name="project_id"\r\n\r\n([^\r]+)/) || [])[1];
-      // like the real service: a second document with a name the project already has is refused
-      if (st.uploads.some((x) => x.project === project && x.name === name)) return json(409, { detail: `${name} already exists. Replace it to continue?` });
-      st.uploads.push({ name, project });
-      return json(200, { document_id: `doc-${st.uploads.length}`, filename: name });
+      const field = (k) => (body.match(new RegExp(`name="${k}"\\r\\n\\r\\n([^\\r]+)`)) || [])[1];
+      const project = field("project_id");
+      const replace = field("replace_document_id");
+      const kickoff = field("kickoff") === "true";
+      st.docs ??= [];
+      if (name === "broken.md") return json(422, { detail: "could not read it" });
+      if (name === "locked.md") return json(403, { detail: "You don't have access to this project" });
+      if (name === "busy.md") return json(429, { detail: "Too many requests" });
+      if (replace) {
+        // like the real service: the document keeps its id and takes the new content
+        const doc = st.docs.find((d) => d.id === replace && d.project === project);
+        if (!doc) return json(404, { detail: "Document not found" });
+        st.uploads.push({ name, project, replaced: replace, ...(kickoff ? { kickoff: true } : {}) });
+        return json(200, { id: replace, filename: name });
+      }
+      // like the real service: a second document with a name the project already has is refused, naming the first
+      const taken = st.docs.find((d) => d.project === project && d.name === name);
+      if (taken) return json(409, { detail: `${name} already exists as document ${taken.id}. Pass that id as replace_document_id to replace it.` });
+      const id = `00000000-0000-4000-8000-${String(st.docs.length + 1).padStart(12, "0")}`;
+      st.docs.push({ id, name, project });
+      if (name === "late.md" && kickoff && !st.lateOnce) {
+        // like the real route: the file is stored, then adding it to the kickoff fails once
+        st.lateOnce = true;
+        st.uploads.push({ name, project, stored: true });
+        return json(503, { detail: `Kickoff update failed: the file was uploaded as project document ${id}, but it could not be added to the kickoff; try again with replace_document_id` });
+      }
+      st.uploads.push({ name, project, ...(kickoff ? { kickoff: true } : {}) });
+      return json(200, { id, filename: name });
     }
-    if (data.newRoutes && (m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/context$/))) {
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/context$/))) {
       const a = { project_id: m[1], query: u.searchParams.get("query"), limit: Number(u.searchParams.get("limit")) };
       st.searches = [...(st.searches ?? []), { ...a, via: "rest" }];
       if (data.knowledgeDown) return json(502, { detail: "Search failed: unable to reach knowledge service" });

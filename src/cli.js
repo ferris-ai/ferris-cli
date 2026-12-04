@@ -1,15 +1,22 @@
 import { parseArgs } from "node:util";
 import { runDoctor } from "./doctor.js";
 import { runFlow } from "./ferris/flow.js";
-import { runComment, runSearch, runTask } from "./ferris/task.js";
+import { runAttach, runComment, runPeople, runSearch, runTask } from "./ferris/task.js";
+import { runUpload } from "./ferris/upload.js";
+import { runChanges } from "./ferris/history.js";
+import { runContact, runInvite, runPeopleAdd } from "./ferris/people.js";
+import { runProject } from "./ferris/project.js";
+import { runForecast, runResearch } from "./ferris/research.js";
+import { runDeliverable, runDeps, runMilestone, runPlan, runRequirement } from "./ferris/plan.js";
 import { runDownload } from "./ferris/download.js";
 import { LOGIN_HELP, runLogin, runLogout, runWhoami } from "./login.js";
 import { runCheck } from "./ferris/check.js";
 import { installFerrisSkill, removeFerrisSkill } from "./ferris/skill.js";
 import {
-  API_HELP, BRIEF_HELP, CONNECT_HELP, LINK_HELP, SYNC_HELP, TASKS_HELP,
-  runApi, runBrief, runConnect, runLink, runStatus, runSync, runTasks, runToken, runUnlink, runUpdates,
+  API_HELP, BRIEF_HELP, CONNECT_HELP, LINK_HELP, TASKS_HELP,
+  runApi, runBrief, runConnect, runLink, runStatus, runTasks, runToken, runUnlink, runUpdates,
 } from "./ferris/commands.js";
+import { SYNC_HELP, runSync } from "./ferris/sync.js";
 import { NEW_HELP, runNew } from "./new.js";
 import { CliError, pkg, readMarker, SKILL_NAME, tilde } from "./paths.js";
 import { PROFILES_HELP, runProfiles } from "./profiles.js";
@@ -37,13 +44,30 @@ Ferris account (optional; everything above works without one)
   ferris status                                    this workspace: sign-in, link, connected agents
   ferris brief [--all] [--no-prep]                 today's brief: this project's part, or the whole day
   ferris flow [answer <T-n> <button>]              your Flow cards here, one at a time, and their buttons
-  ferris tasks [--mine] [--all]                    open tasks; --mine: assigned to you, mentioning you, yours
-  ferris task <T-n> [--status S]                   one task and its comments; change its status
+  ferris tasks [--mine] [--all] [--planned]        open tasks; --mine: yours; --planned: not committed yet
+  ferris task <T-n> [--status S] [--owner NAME]    one task and its comments; change it (status, owner, due, ...)
+  ferris task <T-n> --commit|--blockers|--history  commit a planned task · what it waits on · its changes
+  ferris task new <title> [--deliverable D]        create a task
+  ferris task new <title> --client NAME            a task for a client contact, waiting for review before it goes out
+  ferris task <T-n> --client NAME | --requests     give a task to a client contact · what it asks them, and their answers
   ferris comment <T-n> <text> [--mention NAME]     comment on a task
+  ferris attach <T-n> <FILE> [--label TEXT]        attach a file to a task (up to 50 MB)
+  ferris upload <FILE>...                          send files to the project's documents, like the app's Library
   ferris download <T-n> [FILE|--all]               save a task's attachments; download artifact: published files
   ferris search <query> [--task T-n]               search what the project knows (meetings, documents, notes)
+  ferris research <query> [--org] [--bank NAME]    the project, its software banks and the organization, by source
+  ferris plan                                      milestones, deliverables by workstream, requirements
+  ferris deliverable|milestone|requirement [NAME]  one plan item and what is left on it; change it (--status, --due)
+  ferris deliverable|milestone NAME --cancel       cancel a plan item (--yes off a terminal)
+  ferris deps [--requirement R] [--open]           goal → requirements → deliverables → tasks, like Dependencies
+  ferris changes [--since 7d] [--kind K]           what changed in the plan, who changed it, old → new
+  ferris forecast [--what-if "..."]                finish dates and on-time odds; a what-if changes nothing
+  ferris project goal ["text"] · project new NAME  the project's goal · a new draft project linked here
+  ferris people [add NAME|EMAIL]                   who is on the project; add an organization member to it
+  ferris invite <EMAIL> [--role R]                 invite someone to the organization
+  ferris contact add <NAME> [--email E]            put a client contact on the project
   ferris updates [--days N]                        what changed for you
-  ferris sync [local-project]                      send a local project's documents to its Ferris project
+  ferris sync [local-project] · link --sync on|off send a local project's documents · send them on their own
   ferris connect [--agent A]...                    connect your agents to the Ferris MCP server
   ferris api <path> | --tool NAME · ferris token   call Ferris as you (for scripts and code)
   ferris whoami [--json] · ferris logout           who you are signed in as · sign out
@@ -181,6 +205,39 @@ export async function main(argv) {
       return runSearch(rest);
     case "download":
       return runDownload(rest);
+    case "plan":
+      return runPlan(rest);
+    case "deps":
+    case "dependencies":
+      return runDeps(rest);
+    case "deliverable":
+    case "deliverables":
+      return runDeliverable(rest);
+    case "milestone":
+    case "milestones":
+      return runMilestone(rest);
+    case "requirement":
+    case "requirements":
+      return runRequirement(rest);
+    case "people":
+      return rest[0] === "add" ? runPeopleAdd(rest.slice(1)) : runPeople(rest);
+    case "attach":
+      return runAttach(rest);
+    case "upload":
+      return runUpload(rest);
+    case "changes":
+      return runChanges(rest);
+    case "research":
+      return runResearch(rest);
+    case "forecast":
+      return runForecast(rest);
+    case "project":
+      return runProject(rest);
+    case "invite":
+      return runInvite(rest);
+    case "contact":
+    case "contacts":
+      return runContact(rest);
     case "tasks":
       return runTasks(rest);
     case "updates":

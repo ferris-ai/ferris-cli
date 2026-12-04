@@ -5,16 +5,19 @@ import { pkg, CliError } from "../paths.js";
 
 export { resolveApi };
 
-/** GET/POST /ferris/v1/<path>. `query` values that are arrays repeat the key. */
-export async function rest(api, p, { method = "GET", query, body } = {}) {
+/** GET/POST /ferris/v1/<path>. `query` values that are arrays repeat the key. A FormData body (a file upload) is sent
+ * as it is; any other body as JSON. */
+export async function rest(api, p, { method = "GET", query, body, timeoutMs } = {}) {
   const qs = new URLSearchParams();
   for (const [k, v] of Object.entries(query || {})) {
     if (v === undefined || v === null || v === "") continue;
     for (const x of Array.isArray(v) ? v : [v]) qs.append(k, String(x));
   }
   const path = `${p.startsWith("/ferris/") ? p : `/ferris/v1${p.startsWith("/") ? "" : "/"}${p}`}${String(qs) ? `?${qs}` : ""}`;
-  const init = { method };
-  if (body !== undefined) {
+  const init = { method, timeoutMs };
+  if (body instanceof FormData) {
+    init.body = body;
+  } else if (body !== undefined) {
     init.body = JSON.stringify(body);
     init.headers = { "content-type": "application/json" };
   }

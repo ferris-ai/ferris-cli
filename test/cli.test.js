@@ -593,6 +593,13 @@ test("Claude Code: watched source folders, documents that land mid-session, comp
   assert.equal(ctx.hookEventName, "UserPromptSubmit");
   assert.match(ctx.additionalContext, /1 new or changed document arrived in the source folder of Acme .*: minutes\.md\./);
   assert.equal(hook("prompt", { session_id: sid, prompt: "again" }).stdout, "", "said once");
+  // Linked with documents sent on their own: Ferris takes the document, so no local update is offered
+  const linkFile = path.join(proj, ".ferris", "link.json");
+  fs.writeFileSync(linkFile, JSON.stringify({ project_id: "p-1", project_name: "Acme", auto_sync: true }));
+  fs.writeFileSync(path.join(inbox, "auto.md"), "z\n");
+  hook("file-changed", { session_id: sid, file_path: path.join(inbox, "auto.md"), event: "add" });
+  assert.equal(hook("prompt", { session_id: sid, prompt: "hi" }).stdout, "", "auto-sync: no local update offered");
+  fs.rmSync(linkFile);
   // Another session does not see this session's documents; one already recorded by an update is not reported
   fs.writeFileSync(path.join(inbox, "later.md"), "y\n");
   hook("file-changed", { session_id: sid, file_path: path.join(inbox, "later.md"), event: "add" });

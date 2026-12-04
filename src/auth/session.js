@@ -140,7 +140,7 @@ export async function apiRequest(api, p, init = {}) {
     } catch {}
     if (!res.ok) {
       const why = body?.detail || body?.error_description || body?.error || text.slice(0, 200) || res.statusText;
-      throw new CliError(`${p} failed (${res.status}): ${typeof why === "string" ? why : JSON.stringify(why)}`);
+      throw Object.assign(new CliError(`${p} failed (${res.status}): ${typeof why === "string" ? why : JSON.stringify(why)}`), { status: res.status });
     }
     return body;
   }

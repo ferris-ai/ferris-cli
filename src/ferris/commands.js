@@ -12,6 +12,9 @@ import { CliError, findStateHome, projectsDir, tilde, workspaceRoot } from "../p
 import { runAsync } from "../python.js";
 import { choose, confirm, info, line, ok, spin, ui, warn } from "../ui.js";
 import { callTool, listOf, resolveApi, rest } from "./client.js";
+import { numberedDeliverables, pickItem, planList } from "./plan.js";
+import { arg, cmd, printJson, printNext, step } from "./next.js";
+import { days, fmtDate, wrap } from "./format.js";
 import { byFolderMatch, indexWorkspace, linkedWorkspaces, markBriefOpened, myActor, updateBriefScope, orgProjects, readCache, readLink, removeLink, signedIn, writeCache, writeLink } from "./workspace.js";
 
 const OPEN = ["backlog", "pending", "in_progress", "review", "blocked"];
@@ -24,16 +27,27 @@ export function needSignIn(flag) {
   return s;
 }
 
+/** The one item whose id or name is q, else the one whose name contains it, else null. More than one is an error that
+ * lists them, not a guess: copies of a project share its name. */
 export const match = (items, q, name = (x) => x.name) => {
   const n = String(q).toLowerCase();
-  return items.find((x) => x.id === q) ?? items.find((x) => name(x).toLowerCase() === n) ??
-    (() => {
-      const hits = items.filter((x) => name(x).toLowerCase().includes(n));
-      return hits.length === 1 ? hits[0] : null;
-    })();
+  const byId = items.find((x) => x.id === q || (x.actor_id && x.actor_id === q));
+  if (byId) return byId;
+  // the short id the list below prints
+  if (/^[0-9a-f]{8,}$/i.test(q)) {
+    const pre = items.filter((x) => x.id && String(x.id).toLowerCase().startsWith(n));
+    if (pre.length === 1) return pre[0];
+  }
+  const pick = (hits) => {
+    if (hits.length <= 1) return hits[0] ?? null;
+    const list = hits.slice(0, 5).map((x) => `${name(x)}${x.id ? ` (${String(x.id).slice(0, 8)})` : ""}`).join(", ");
+    throw new CliError(`"${q}" matches ${hits.length}: ${list}${hits.length > 5 ? ", ..." : ""}. Pass more of the name, or the id`);
+  };
+  const exact = items.filter((x) => name(x).toLowerCase() === n);
+  return exact.length ? pick(exact) : pick(items.filter((x) => name(x).toLowerCase().includes(n)));
 };
 
-async function pickOrg(api, flag, { interactive }) {
+export async function pickOrg(api, flag, { interactive }) {
   const orgs = listOf(await rest(api, "/organizations"), "organizations");
   if (!orgs.length) throw new CliError("your Ferris account has no organizations yet");
   if (flag) {
@@ -51,15 +65,18 @@ async function pickOrg(api, flag, { interactive }) {
 
 // ---- ferris link / unlink
 
-export const LINK_HELP = `ferris link [--org NAME|ID] [--project NAME|ID | --org-only] [--api URL]
+export const LINK_HELP = `ferris link [--org NAME|ID] [--project NAME|ID | --org-only] [--sync on|off] [--api URL]
   Link this workspace (the folder you open in your agent) to a Ferris organization and, optionally, one of its
   projects. With one organization it is chosen for you. Writes .ferris/link.json (ids and names only). Warns when
-  another folder is already linked to the same project.
+  another folder is already linked to the same project. When the workspace has local projects, it asks once whether
+  to send their documents to the Ferris project automatically: a yes sends the ones waiting now, then new and changed
+  ones as they arrive (the session hooks send them in the background). Off a terminal, --sync on or off answers it.
+ferris link --sync on|off        turn automatic sending on or off for the linked workspace
 ferris link --local LOCAL-PROJECT [--org O] --project P
   Link one local project-state project to its own Ferris project, for a workspace that holds several. It takes
   precedence over the workspace's link for that project's sync, deliverable map and session-start check.
 ferris link map [local-project] [--yes] [--json]
-  Match a local project's deliverables to its Ferris project's epics, so the session-start check can tell you when
+  Match a local project's deliverables to its Ferris project's deliverables, so the session-start check can tell you when
   the two disagree. Shows the pairs; --yes saves them.
 ferris link list                 every workspace you have linked, and to what
 ferris unlink [--local LOCAL-PROJECT]   remove the workspace's link (or one local project's)`;
@@ -69,10 +86,12 @@ export async function runLink(args) {
   if (args[0] === "list") return runLinkList(args.slice(1));
   const { values } = parseArgs({
     args,
-    options: { org: { type: "string" }, project: { type: "string" }, "org-only": { type: "boolean" }, local: { type: "string" }, api: { type: "string" }, yes: { type: "boolean", short: "y" }, help: { type: "boolean", short: "h" } },
+    options: { org: { type: "string" }, project: { type: "string" }, "org-only": { type: "boolean" }, local: { type: "string" }, sync: { type: "string" }, api: { type: "string" }, yes: { type: "boolean", short: "y" }, help: { type: "boolean", short: "h" } },
   });
   if (values.help) return line(LINK_HELP), 0;
+  if (values.sync && !["on", "off"].includes(values.sync)) throw new CliError("--sync takes on or off");
   if (values.local) return runLinkLocal(values);
+  if (values.sync && !values.org && !values.project && !values["org-only"] && readLink()) return runLinkSync(values);
   const { api, cred } = needSignIn(values.api);
   const interactive = ui.interactive && !values.yes;
   line("");
@@ -93,6 +112,7 @@ export async function runLink(args) {
       project = await choose(`Link ${path.basename(workspaceRoot())} to which project?`, opts, { fallback: ranked[0]?._match ? 0 : opts.length - 1 });
     }
   }
+  if (values.sync === "on" && !project) throw new CliError("documents go to a Ferris project: link one with ferris link --project NAME --sync on");
   const link = {
     api,
     organization_id: org.id,
@@ -106,17 +126,56 @@ export async function runLink(args) {
     const elsewhere = Object.entries(linkedWorkspaces()).filter(([r, w]) => w.project_id === project.id && r !== root && r !== path.dirname(findStateHome() ?? ""));
     for (const [r] of elsewhere) warn(`${tilde(r)} is also linked to ${project.name}`);
   }
+  const before = readLink();
+  // the answer about sending documents stays with the same project
+  if (project && before?.project_id === project.id && typeof before.auto_sync === "boolean") link.auto_sync = before.auto_sync;
   const p = writeLink(link);
   indexWorkspace(path.dirname(path.dirname(p)), link); // the workspace folder, not .ferris
   ok(`Linked this workspace to ${ui.bold(project ? `${project.name}` : org.name)}${project ? ui.dim(` · ${org.name}`) : ui.dim(" (whole organization)")}`);
   info(`Saved in ${tilde(p)}`);
+  let bad = false;
+  if (project) {
+    const { askAutoSync, linkedLocals, sendAll } = await import("./sync.js");
+    const locals = linkedLocals(link).filter((x) => x.project.id === project.id);
+    const answer = values.sync || typeof link.auto_sync !== "boolean" ? await askAutoSync(locals, project, values.sync, { interactive }) : link.auto_sync;
+    if (typeof answer === "boolean" && answer !== link.auto_sync) writeLink({ ...link, auto_sync: answer });
+    if (answer === true && locals.length) {
+      line("");
+      bad = !(await sendAll(api, locals));
+      info("From now on new and changed documents go to Ferris on their own while you work in your agent");
+    } else if (answer === false) info(`Documents are not sent on their own; your agent offers ${ui.accent("ferris sync")} when new ones arrive`);
+  }
   const locals = localProjects();
   if (project && locals.length) {
     line("");
-    info(`Match a local project's deliverables to ${project.name}'s epics: ${ui.accent(`ferris link map ${locals[0]}`)}`);
+    info(`Match a local project's deliverables to ${project.name}'s: ${ui.accent(`ferris link map ${locals[0]}`)}`);
   }
   line("");
-  return 0;
+  return bad ? 1 : 0;
+}
+
+/** ferris link --sync on|off on a linked workspace: the answer changes, and a yes sends what is waiting. */
+async function runLinkSync(values) {
+  const { autoLocals, sendAll, setAutoSync } = await import("./sync.js");
+  const on = values.sync === "on";
+  const link = setAutoSync(on, values.api);
+  line("");
+  if (!on) {
+    ok(`Documents are no longer sent on their own; your agent offers ${ui.accent("ferris sync")} when new ones arrive`);
+    line("");
+    return 0;
+  }
+  ok(`New and changed documents now go to ${link.project_name ?? "their Ferris projects"} on their own`);
+  const locals = autoLocals(link);
+  if (!locals.length) {
+    info(`This workspace has no local project that belongs to ${link.project_name ?? "its Ferris project"} yet`);
+    line("");
+    return 0;
+  }
+  const { api } = needSignIn(values.api ?? link.api);
+  const good = await sendAll(api, locals);
+  line("");
+  return good ? 0 : 1;
 }
 
 export function runUnlink(args = []) {
@@ -181,9 +240,9 @@ function runLinkList(args) {
   return 0;
 }
 
-// ---- deliverable map (local project-state <-> Ferris epics)
+// ---- deliverable map (local project-state <-> Ferris deliverables)
 
-function localProjects() {
+export function localProjects() {
   try {
     const d = projectsDir();
     return fs.readdirSync(d).filter((n) => fs.existsSync(path.join(d, n, "config.json")));
@@ -217,10 +276,10 @@ function similarity(a, b) {
   return n / Math.min(A.size, B.size);
 }
 
-/** Greedy one-to-one pairs of deliverables and epics by title overlap, best first. */
-export function proposeMap(deliverables, epics, min = 0.5) {
+/** Greedy one-to-one pairs of local and Ferris deliverables by title overlap, best first. */
+export function proposeMap(deliverables, ferrisDeliverables, min = 0.5) {
   const pairs = [];
-  for (const d of deliverables) for (const e of epics) pairs.push({ d, e, s: similarity(d.title, e.title) });
+  for (const d of deliverables) for (const e of ferrisDeliverables) pairs.push({ d, e, s: similarity(d.title, e.title) });
   pairs.sort((x, y) => y.s - x.s);
   const usedD = new Set();
   const usedE = new Set();
@@ -229,7 +288,7 @@ export function proposeMap(deliverables, epics, min = 0.5) {
     if (p.s < min || usedD.has(p.d.id) || usedE.has(p.e.id)) continue;
     usedD.add(p.d.id);
     usedE.add(p.e.id);
-    out.push({ deliverable: p.d.id, deliverable_title: p.d.title, epic_id: p.e.id, epic_title: p.e.title, score: Math.round(p.s * 100) / 100 });
+    out.push({ deliverable: p.d.id, deliverable_title: p.d.title, ferris_id: p.e.id, ferris_title: p.e.title, score: Math.round(p.s * 100) / 100 });
   }
   return out;
 }
@@ -246,8 +305,20 @@ export function readMap(slug) {
   }
 }
 
-function writeMap(slug, obj) {
-  fs.writeFileSync(mapPath(slug), JSON.stringify(obj, null, 1) + "\n");
+export function writeMap(slug, obj) {
+  // the background sync and the hooks read it too: a reader never sees half a file
+  const p = mapPath(slug);
+  const tmp = `${p}.tmp-${process.pid}`;
+  const text = JSON.stringify(obj, null, 1) + "\n";
+  try {
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, p);
+  } catch (e) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {}
+    throw e;
+  }
 }
 
 /** The Ferris project a local project belongs to: its own link, else the workspace's. {id, name} or null. */
@@ -269,15 +340,15 @@ async function runLinkMap(args) {
   const { api } = needSignIn(values.api ?? link?.api);
   const deliverables = localDeliverables(slug);
   if (!deliverables.length) throw new CliError(`${slug} has no deliverables yet (process a batch first)`);
-  const epics = listOf(await rest(api, `/projects/${project.id}/epics`), "epics");
-  const pairs = proposeMap(deliverables, epics);
+  const items = await planList(api, project.id, "deliverables");
+  const pairs = proposeMap(deliverables, items.filter((e) => e.status !== "cancelled"));
   const result = { local_project: slug, ferris_project: project.name, pairs, unmatched: deliverables.filter((d) => !pairs.some((p) => p.deliverable === d.id)).map((d) => d.id) };
   if (values.json) line(JSON.stringify(result, null, 1));
   else {
     line("");
-    line(`  ${ui.bold(slug)} deliverables ↔ ${ui.bold(project.name)} epics`);
+    line(`  ${ui.bold(slug)} deliverables ↔ ${ui.bold(project.name)} deliverables`);
     if (!pairs.length) info("No titles match closely enough");
-    for (const p of pairs) line(`    ${ui.accent(p.deliverable.padEnd(6))} ${p.deliverable_title}  ${ui.dim("↔")}  ${p.epic_title} ${ui.dim(`(${Math.round(p.score * 100)}%)`)}`);
+    for (const p of pairs) line(`    ${ui.accent(p.deliverable.padEnd(6))} ${p.deliverable_title}  ${ui.dim("↔")}  ${p.ferris_title} ${ui.dim(`(${Math.round(p.score * 100)}%)`)}`);
     if (result.unmatched.length) info(`Not matched: ${result.unmatched.join(", ")}`);
     line("");
   }
@@ -292,25 +363,25 @@ async function runLinkMap(args) {
   return 0;
 }
 
-// Status ladders, local deliverable vs Ferris epic, for the "they disagree" check.
+// Status ladders, local deliverable vs Ferris deliverable, for the "they disagree" check.
 const LOCAL_RANK = { not_started: 0, in_progress: 1, delivered: 2, reported_accepted: 2, accepted: 3 };
 const FERRIS_RANK = { backlog: 0, pending: 0, in_progress: 1, blocked: 1, review: 2, completed: 3, cancelled: -1 };
 
 /** Mapped pairs whose statuses clearly disagree. */
-export function disagreements(slug, epicsById) {
+export function disagreements(slug, ferrisById) {
   const m = readMap(slug);
   if (!m?.map?.length) return [];
   const local = Object.fromEntries(localDeliverables(slug).map((d) => [d.id, d]));
   const out = [];
   for (const p of m.map) {
     const d = local[p.deliverable];
-    const e = epicsById[p.epic_id];
+    const e = ferrisById[p.ferris_id ?? p.epic_id]; // maps saved before the rename say epic_id
     if (!d || !e) continue;
     const a = LOCAL_RANK[d.status];
     const b = FERRIS_RANK[e.status];
     if (a === undefined || b === undefined) continue;
     if (b === -1 || (a === 3) !== (b === 3) || Math.abs(a - b) >= 2) {
-      out.push({ deliverable: d.id, title: d.title, local: d.status, as_of: d.as_of, epic_id: e.id, epic_title: e.title, ferris: e.status });
+      out.push({ deliverable: d.id, title: d.title, local: d.status, as_of: d.as_of, ferris_id: e.id, ferris_title: e.title, ferris: e.status });
     }
   }
   return out;
@@ -371,6 +442,10 @@ export async function runStatus(args) {
     const pr = projectOf(slug, link);
     info(`Local project ${ui.bold(slug)} ${pr ? `→ ${pr.name}${own ? ui.dim(" (its own link)") : ""}` : ui.dim("not linked to a Ferris project")}`);
   }
+  if (link && data.local_projects.length) {
+    if (link.auto_sync === true) info(`Documents go to Ferris on their own ${ui.dim("· ferris link --sync off")}`);
+    else info(`Documents go to Ferris when you say so ${ui.dim("· ferris sync, or ferris link --sync on")}`);
+  }
   line("");
   return 0;
 }
@@ -378,28 +453,45 @@ export async function runStatus(args) {
 // ---- ferris tasks
 
 export const TASKS_HELP = `ferris tasks [--mine] [--assigned|--mentions|--created] [--status S]... [--priority P]
-             [--project NAME|ID | --all] [--json]
+             [--deliverable NAME|N] [--planned|--committed] [--project NAME|ID | --all] [--json]
   Tasks from Ferris. Default: the linked project's open tasks. --mine: yours (assigned, mentioning you, or created
-  by you) like the Inbox; --all: every project in the linked organization. Not covered yet: tasks for your assistant,
+  by you) like the Inbox; --all: every project in the linked organization. --planned: only tasks Ferris planned that
+  nobody committed to yet (ferris task T-n --commit commits one); --committed: only committed ones. Not covered yet: tasks for your assistant,
   workers you sponsor, and the Inbox's "Active" filter (it needs dependency data the public API does not return).`;
 
-async function tasksFor(api, project, userId, { mine, kinds, status, unknown }) {
+async function tasksFor(api, project, userId, { mine, kinds, status, unknown, deliverable, commitment }) {
   const statuses = status?.length ? status : OPEN;
+  // names for the people on each task, read alongside the tasks; a list that fails leaves only the ids
+  const actors = rest(api, `/projects/${project.id}/actors`).then((b) => listOf(b, "actors"), () => []);
+  const people = actors.then((list) => new Map(list.map((a) => [a.actor_id, a.display_name])));
+  // for --mine: who you are, from the same read; the tasks that mention you are read alongside the list
+  const meP = mine ? actors.then(async (list) => list.find((a) => a.is_you === true)?.actor_id ?? (await myActor(api, project.id, userId))) : null;
+  const mentionedP =
+    mine && kinds.mentions
+      ? meP.then(async (me) => (me ? new Set(listOf(await rest(api, `/projects/${project.id}/tasks`, { query: { status: statuses, mentioned_actor_id: me, limit: 200 } }), "tasks").map((t) => t.id)) : new Set()))
+      : null;
+  // a failed list page throws first: these are awaited below, and must not end the process unhandled before that
+  meP?.catch(() => {});
+  mentionedP?.catch(() => {});
   const all = [];
+  const scope = { ...(deliverable ? { deliverable_id: deliverable.id } : {}), ...(commitment ? { commitment } : {}) };
   for (let offset = 0; offset < 2000; offset += 200) {
-    const page = listOf(await rest(api, `/projects/${project.id}/tasks`, { query: { status: statuses, limit: 200, offset } }), "tasks");
-    all.push(...page);
+    const page = listOf(await rest(api, `/projects/${project.id}/tasks`, { query: { status: statuses, ...scope, limit: 200, offset } }), "tasks");
+    // a server without the commitment filter ignores it and sends rows without the field: say so, not list them all
+    if (commitment && page.some((t) => !("commitment" in t))) throw new CliError("this Ferris server does not support --planned or --committed yet");
+    if (deliverable && page.some((t) => !("deliverable_id" in t))) throw new CliError("this Ferris server does not support --deliverable yet");
+    all.push(...page.filter((t) => !deliverable || t.deliverable_id === deliverable.id));
     if (page.length < 200) break; // the task list has no has_more: a short page is the last one
   }
+  const names = await people;
+  for (const t of all) if (Array.isArray(t.assignees)) t.assignees = t.assignees.map((a) => ({ ...a, name: names.get(a.actor_id) ?? null }));
   if (!mine) return all.map((t) => ({ ...t, project_name: project.name, why: [] }));
-  const me = await myActor(api, project.id, userId);
+  const me = await meP;
   if (!me) {
     unknown?.push(project.name);
     return [];
   }
-  const mentioned = kinds.mentions
-    ? new Set(listOf(await rest(api, `/projects/${project.id}/tasks`, { query: { status: statuses, mentioned_actor_id: me, limit: 200 } }), "tasks").map((t) => t.id))
-    : new Set();
+  const mentioned = (await mentionedP) ?? new Set();
   const out = [];
   for (const t of all) {
     const why = [];
@@ -411,8 +503,10 @@ async function tasksFor(api, project, userId, { mine, kinds, status, unknown }) 
   return out;
 }
 
+/** The tag a task list puts on a task Ferris planned and nobody committed to yet ("" for a committed one). */
+export const plannedTag = (t) => (t.commitment === "planned" ? `${ui.accent("planned")} ` : "");
+
 const PRIORITY_ORDER = { critical: 0, high: 1, medium: 2, low: 3 };
-const fmtDate = (d) => (d ? new Date(`${String(d).slice(0, 10)}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "");
 
 export async function runTasks(args) {
   const { values } = parseArgs({
@@ -420,10 +514,13 @@ export async function runTasks(args) {
     options: {
       mine: { type: "boolean" }, assigned: { type: "boolean" }, mentions: { type: "boolean" }, created: { type: "boolean" },
       status: { type: "string", multiple: true }, priority: { type: "string" }, project: { type: "string" }, all: { type: "boolean" },
+      deliverable: { type: "string" }, planned: { type: "boolean" }, committed: { type: "boolean" },
       json: { type: "boolean" }, api: { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) return line(TASKS_HELP), 0;
+  if (values.planned && values.committed) throw new CliError("pass --planned or --committed, not both");
+  const commitment = values.planned ? "planned" : values.committed ? "committed" : undefined;
   const link = readLink();
   const { api, cred } = needSignIn(values.api ?? link?.api);
   const any = values.assigned || values.mentions || values.created;
@@ -442,13 +539,20 @@ export async function runTasks(args) {
     projects = await orgProjects(api, link.organization_id);
   }
   const unknown = [];
+  let deliverable = null;
+  if (values.deliverable) {
+    if (projects.length !== 1) throw new CliError("--deliverable needs one project: the linked one, or --project");
+    const { items } = await numberedDeliverables(api, projects[0].id);
+    const d = pickItem(items, values.deliverable, "deliverable");
+    deliverable = { id: d.id, title: d.title ?? d.name };
+  }
   const results = await spin(`Reading tasks from ${projects.length} project${projects.length === 1 ? "" : "s"}`, async ({ update }) => {
     const out = [];
     let done = 0;
     const queue = [...projects];
     const worker = async () => {
       for (let p; (p = queue.shift()); ) {
-        out.push(...(await tasksFor(api, p, cred.user_id, { mine, kinds, status: values.status, unknown })));
+        out.push(...(await tasksFor(api, p, cred.user_id, { mine, kinds, status: values.status, unknown, deliverable, commitment })));
         update(`Reading tasks (${++done}/${projects.length})`);
       }
     };
@@ -459,9 +563,17 @@ export async function runTasks(args) {
   tasks.sort((a, b) => (a.project_name || "").localeCompare(b.project_name || "") || (PRIORITY_ORDER[a.priority] ?? 9) - (PRIORITY_ORDER[b.priority] ?? 9) || String(a.due_date || "9").localeCompare(String(b.due_date || "9")));
   // across the organization, not being in some projects is normal; for one project it is worth saying
   const notYou = projects.length === 1 || unknown.length === projects.length ? unknown : [];
+  const at = (t) => (projects.length === 1 ? [] : ["--project", arg(t.project_name ?? "")]);
+  const planned = tasks.find((t) => t.commitment === "planned");
+  const blocked = tasks.find((t) => t.status === "blocked");
+  const next = [
+    planned ? step(cmd("task", `T-${planned.task_number}`, ...at(planned)), "Ferris planned it: read it, then --commit") : null,
+    blocked ? step(cmd("task", `T-${blocked.task_number}`, ...at(blocked), "--blockers"), "blocked: what it waits on") : null,
+    tasks[0] ? step(cmd("task", `T-${tasks[0].task_number}`, ...at(tasks[0])), "read the first one before working on it") : null,
+    !tasks.length && !mine ? step(cmd("plan"), "the plan behind the tasks") : null,
+  ];
   if (values.json) {
-    line(JSON.stringify({ count: tasks.length, tasks: tasks.map(({ description, ...t }) => t), ...(notYou.length ? { you_not_found_in: notYou } : {}) }, null, 1));
-    return 0;
+    return printJson({ count: tasks.length, tasks: tasks.map(({ description, ...t }) => ({ ...t, ref: `T-${t.task_number ?? "?"}` })), ...(notYou.length ? { you_not_found_in: notYou } : {}) }, next);
   }
   line("");
   if (notYou.length) {
@@ -470,7 +582,7 @@ export async function runTasks(args) {
     return 0;
   }
   if (!tasks.length) {
-    info(mine ? "Nothing open for you here" : "No open tasks");
+    info(commitment === "planned" ? "No planned tasks" : mine ? "Nothing open for you here" : "No open tasks");
     line("");
     return 0;
   }
@@ -478,13 +590,15 @@ export async function runTasks(args) {
   for (const t of tasks) {
     if (t.project_name !== current) {
       current = t.project_name;
-      line(`  ${ui.bold(String(current).toUpperCase())} ${ui.dim(String(tasks.filter((x) => x.project_name === current).length))}`);
+      line(`  ${ui.bold(current)} ${ui.dim(String(tasks.filter((x) => x.project_name === current).length))}`);
     }
     const pr = t.priority === "critical" || t.priority === "high" ? ui.warn(t.priority) : ui.dim(t.priority || "");
-    const tail = [t.status?.replace("_", " "), fmtDate(t.due_date), t.why?.join(", ")].filter(Boolean).join(" · ");
-    line(`    ${ui.dim(`T-${t.task_number ?? "?"}`.padEnd(7))} ${t.title}  ${pr} ${ui.dim(tail)}`);
+    const owner = (t.assignees || []).find((a) => a.raci_role === "responsible")?.name;
+    const tail = [t.status?.replace("_", " "), owner, fmtDate(t.due_date), t.why?.join(", ")].filter(Boolean).join(" · ");
+    line(`    ${ui.dim(`T-${t.task_number ?? "?"}`.padEnd(7))} ${t.title}  ${plannedTag(t)}${pr}${tail ? ui.dim(` · ${tail}`) : ""}`);
   }
   line("");
+  printNext(next);
   return 0;
 }
 
@@ -492,19 +606,23 @@ export async function runTasks(args) {
 
 const UPDATE_ORDER = ["client_question", "mention", "unblocked", "assigned", "meeting_action_item", "comment", "updated"];
 
-const notThere = (e) => /\((404|405)\)/.test(e?.message ?? "");
-
-/** REST when the server has the route, else the MCP tool (older servers). */
 export async function recentUpdates(api, { days = 7, projectId, orgId, limit = 50 } = {}) {
   // the route has no organization filter: across organizations, ask for its most so this one's are not crowded out
-  const args = { days, limit: orgId && !projectId ? 100 : limit, ...(projectId ? { project_id: projectId } : {}) };
-  const body = await rest(api, "/me/recent-updates", { query: args }).catch((e) => {
-    if (notThere(e)) return callTool(api, "list_my_recent_updates", args);
-    throw e;
-  });
+  const body = await rest(api, "/me/recent-updates", { query: { days, limit: orgId && !projectId ? 100 : limit, ...(projectId ? { project_id: projectId } : {}) } });
   let updates = body?.updates ?? [];
   if (orgId && !projectId) {
-    const ids = new Set((await orgProjects(api, orgId)).map((p) => p.id));
+    // which projects are this organization's, kept for an hour; the list is read again when an update names a
+    // project seen in neither (a new project, or one from another organization)
+    const kept = readCache("org_projects");
+    const fresh = kept?.org_id === orgId && Date.now() - Date.parse(kept.at) < 3600e3;
+    const list = (v) => (fresh && Array.isArray(v) ? v : []);
+    let ids = new Set(list(kept?.ids));
+    const elsewhere = new Set(list(kept?.elsewhere));
+    if (!fresh || updates.some((u) => !ids.has(u.project_id) && !elsewhere.has(u.project_id))) {
+      ids = new Set((await orgProjects(api, orgId)).map((p) => p.id));
+      for (const u of updates) if (!ids.has(u.project_id)) elsewhere.add(u.project_id);
+      writeCache("org_projects", { org_id: orgId, at: new Date().toISOString(), ids: [...ids], elsewhere: [...elsewhere] });
+    }
     updates = updates.filter((u) => ids.has(u.project_id));
   }
   return { ...body, updates };
@@ -553,16 +671,7 @@ const tz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 export async function fetchBrief(api, orgId, { prep, projectId }) {
   const p = `/organizations/${orgId}/briefs/today`;
   const query = { timezone: tz(), ...(projectId ? { project_id: projectId } : {}) };
-  try {
-    return prep ? await rest(api, `${p}/prep`, { method: "POST", query }) : await rest(api, p, { query });
-  } catch (e) {
-    if (/\((404|405)\)/.test(e.message)) {
-      const err = new CliError("this Ferris server does not offer the daily brief to the CLI yet");
-      err.unsupported = true;
-      throw err;
-    }
-    throw e;
-  }
+  return prep ? rest(api, `${p}/prep`, { method: "POST", query }) : rest(api, p, { query });
 }
 
 function printComing(cu) {
@@ -605,9 +714,13 @@ function printBrief(b, link) {
   const project = b.project !== undefined; // a project's view of the day
   if (project) {
     const p = b.project || {};
-    const status = [p.status_label, p.summary?.days_late ? `${p.summary.days_late} days late` : null].filter(Boolean).join(" · ");
-    line(`  ${ui.accent("●")} ${ui.bold(p.name ?? link?.project_name ?? "This project")}${status ? `  ${ui.dim(status)}` : ""}  ${ui.dim(b.for_date ?? "")}`);
-    if (p.next) line(`  ${ui.dim("Next:")} ${p.next}`);
+    // days_late below zero is time to spare before the target
+    const late = p.summary?.days_late;
+    const health = { on_track: "on track", at_risk: "at risk", off_track: "off track", late: "late" }[p.health] ?? null;
+    const status = [p.status_label ?? health, late > 0 ? `${days(late)} late` : null, p.summary?.target_date ? `target ${fmtDate(p.summary.target_date)}` : null].filter(Boolean).join(" · ");
+    line(`  ${ui.accent("●")} ${ui.bold(p.name ?? link?.project_name ?? "This project")}${status ? `  ${ui.dim(status)}` : ""}  ${ui.dim(b.for_date ? fmtDate(b.for_date) : "")}`);
+    // "Up next" so it doesn't read like the "Next:" command lines at the bottom
+    if (p.next) line(wrap(`${ui.dim("Up next:")} ${String(p.next).replace(/^next:\s*/i, "")}`, 2));
   } else {
     line(`  ${ui.accent("●")} ${ui.bold(b.headline || "Today's brief")}  ${ui.dim(b.for_date ?? "")}`);
   }
@@ -647,11 +760,7 @@ function followInBackground(args, key) {
 export async function runBrief(args) {
   // the background follower, however it ends, lets the next brief start one
   const ownKey = process.env.FERRIS_FOLLOW_KEY;
-  if (ownKey) process.on("exit", () => {
-    try {
-      writeCache(ownKey, {});
-    } catch {}
-  });
+  if (ownKey) process.on("exit", () => writeCache(ownKey, {}));
   const { values } = parseArgs({
     args,
     options: {
@@ -829,141 +938,4 @@ export async function runConnect(args) {
   if (name === "ferris") info(`For Ferris's skills too, install the plugin: ${ui.accent("/plugin install ferris --marketplace https://github.com/ferris-ai/ferris-mcp.git")}`);
   line("");
   return failed ? 1 : 0;
-}
-
-
-
-// ---- ferris sync: upload a linked local project's documents to its Ferris project
-
-export const SYNC_HELP = `ferris sync [local-project] [--yes] [--dry-run]
-  Upload the local project's source documents to the linked Ferris project, so Ferris builds its own state from them.
-  Only files Ferris does not have yet go up; what was sent is remembered in .ferris/projects/<slug>/link.json. A file
-  that changed since it was sent keeps its name, which Ferris already has: replace it in the app. The first sync
-  lists the files and asks first (they are client documents); --yes skips the question.`;
-
-function manifestFiles(slug) {
-  try {
-    const m = JSON.parse(fs.readFileSync(path.join(projectsDir(), slug, "sources.manifest.json"), "utf8"));
-    return Object.entries(m).map(([p, v]) => ({ path: p, sha1: v.sha1, size: v.size }));
-  } catch {
-    return [];
-  }
-}
-
-/**
- * What a sync would do: `todo` = files Ferris does not have yet; `changed` = files sent before that changed since.
- * Ferris refuses a second document with a name it already has, so a changed file (or another with the same name)
- * is not sent again: it is replaced in the app.
- */
-function syncPlan(slug, sent) {
-  const names = new Set(Object.keys(sent).map((p) => path.basename(p).toLowerCase()));
-  const todo = [];
-  const changed = [];
-  for (const f of manifestFiles(slug)) {
-    if (!fs.existsSync(f.path)) continue;
-    if (sent[f.path]) {
-      if (sent[f.path].sha1 !== f.sha1) changed.push(f);
-      continue;
-    }
-    const name = path.basename(f.path).toLowerCase();
-    if (names.has(name)) changed.push(f);
-    else {
-      names.add(name);
-      todo.push(f);
-    }
-  }
-  return { todo, changed };
-}
-
-/** Files of a local project Ferris does not have yet. Local only. */
-export function unsyncedFiles(slug, { evenIfNeverSynced = false, projectId } = {}) {
-  const m = readMap(slug) ?? (evenIfNeverSynced ? {} : null);
-  if (!m?.ferris_project_id && !evenIfNeverSynced) return null;
-  // files sent to another Ferris project (before a re-link) do not count as sent to this one
-  const sent = projectId && m.ferris_project_id && m.ferris_project_id !== projectId ? {} : m.uploaded || {};
-  return syncPlan(slug, sent).todo;
-}
-
-async function uploadDocument(api, projectId, file) {
-  const { apiRequest } = await import("../auth/session.js");
-  const form = new FormData();
-  form.append("project_id", projectId);
-  form.append("file", new Blob([fs.readFileSync(file)]), path.basename(file));
-  return apiRequest(api, "/ferris/v1/documents", { method: "POST", body: form, timeoutMs: 10 * 60 * 1000 });
-}
-
-export async function runSync(args) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { yes: { type: "boolean", short: "y" }, "dry-run": { type: "boolean" }, api: { type: "string" } } });
-  const link = readLink();
-  const locals = localProjects();
-  const slug = positionals[0] ?? (locals.length === 1 ? locals[0] : null);
-  if (!slug || !locals.includes(slug)) throw new CliError(locals.length ? `name the local project: ${locals.join(", ")}` : "no local project-state project in this workspace");
-  const project = projectOf(slug, link);
-  if (!project) throw new CliError(`link ${slug} to a Ferris project first: ferris link (or ferris link --local ${slug} --project NAME)`);
-  const { api } = needSignIn(values.api ?? link?.api);
-  const mapFile = mapPath(slug);
-  let m = readMap(slug) ?? {};
-  // files sent to another project (the workspace was re-linked) are not "sent" for this one
-  if (m.ferris_project_id && m.ferris_project_id !== project.id) m = { ...(m.linked_locally ? m : {}), map: [], uploaded: {} };
-  m.ferris_project_id = project.id;
-  m.ferris_project_name = project.name;
-  const sent = (m.uploaded ||= {});
-  const { todo, changed } = syncPlan(slug, sent);
-  line("");
-  if (changed.length) {
-    warn(`${changed.length} file${changed.length === 1 ? "" : "s"} not sent: Ferris already has a document with that name (sent before and changed since, or another file of the same name). Replace or rename ${changed.length === 1 ? "it" : "them"} in the app.`);
-    for (const f of changed.slice(0, 5)) line(`    ${ui.dim("·")} ${path.basename(f.path)}`);
-    if (changed.length > 5) line(`    ${ui.dim(`… and ${changed.length - 5} more`)}`);
-  }
-  if (!todo.length) {
-    ok(`${slug}: Ferris has every document${changed.length ? " (by name)" : ""} in ${project.name}`);
-    line("");
-    return 0;
-  }
-  const mb = (todo.reduce((n, f) => n + (f.size || 0), 0) / 1e6).toFixed(1);
-  line(`  ${todo.length} document${todo.length === 1 ? "" : "s"} (${mb} MB) from ${ui.bold(slug)} would go to ${ui.bold(project.name)}:`);
-  for (const f of todo.slice(0, 12)) line(`    ${ui.dim("·")} ${path.basename(f.path)}`);
-  if (todo.length > 12) line(`    ${ui.dim(`… and ${todo.length - 12} more`)}`);
-  line("");
-  if (values["dry-run"]) return 0;
-  const first = !Object.keys(sent).length;
-  if (!values.yes) {
-    if (!ui.interactive) throw new CliError(`${first ? "first sync: " : ""}confirm with --yes after checking the list above`);
-    if (!(await confirm(`Upload ${todo.length === 1 ? "it" : "them"} to Ferris?`))) {
-      info("Nothing was uploaded");
-      return 0;
-    }
-  }
-  let n = 0;
-  const failed = [];
-  for (const [i, f] of todo.entries()) {
-    let r;
-    try {
-      r = await spin(`Uploading ${path.basename(f.path)} (${i + 1}/${todo.length})`, () => uploadDocument(api, project.id, f.path), { done: null });
-    } catch (e) {
-      // one refused file (too large, say) must not hold back the rest; it is tried again next time. A sign-in or
-      // network failure stops the run: every later file would fail the same way.
-      if (/could not reach|sign-in|not signed in| failed \((401|403)\)/.test(e.message)) {
-        if (failed.length || n) fs.writeFileSync(mapFile, JSON.stringify(m, null, 1) + "\n");
-        throw e;
-      }
-      if (/already exists/i.test(e.message)) {
-        // Ferris has a document of that name this sync did not send: record it, so later syncs stop retrying
-        sent[f.path] = { sha1: f.sha1, document_id: null, at: new Date().toISOString(), existing: true };
-        fs.writeFileSync(mapFile, JSON.stringify(m, null, 1) + "\n");
-        warn(`${path.basename(f.path)} not sent: Ferris already has a document with that name. Replace or rename it in the app.`);
-        continue;
-      }
-      failed.push(path.basename(f.path));
-      warn(`${path.basename(f.path)} was not uploaded: ${e.message}`);
-      continue;
-    }
-    sent[f.path] = { sha1: f.sha1, document_id: r?.document_id ?? r?.id ?? r?.document?.id ?? null, at: new Date().toISOString() };
-    n++;
-    fs.writeFileSync(mapFile, JSON.stringify(m, null, 1) + "\n"); // after each file, so an interrupted sync resumes
-  }
-  ok(`Uploaded ${n} document${n === 1 ? "" : "s"} to ${project.name}; Ferris processes them in the background`);
-  if (failed.length) warn(`${failed.length} not uploaded (listed above); ferris sync tries them again`);
-  line("");
-  return failed.length ? 1 : 0;
 }

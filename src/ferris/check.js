@@ -15,15 +15,20 @@ import { hookInstalled } from "../agents.js";
 import { resolveApi } from "../auth/session.js";
 import { findStateHome, scriptsSkillDir } from "../paths.js";
 import { findPython, scriptEnv } from "../python.js";
-import { callTool, listOf, rest } from "./client.js";
-import { disagreements, fetchBrief, projectOf, readMap, recentUpdates, unsyncedFiles } from "./commands.js";
+import { listOf, rest } from "./client.js";
+import { disagreements, fetchBrief, readMap, recentUpdates } from "./commands.js";
+import { autoSync, autoSyncLines, linkedLocals, offerLines, waiting } from "./sync.js";
 import { markContextRead, searchKnowledge } from "./knowledge.js";
-import { briefOpenedToday, briefScope, briefsReadyUntold, myActor, updateBriefScope, readCache, readLink, readUserState, signedIn, writeCache, writeUserState } from "./workspace.js";
+import { briefOpenedToday, briefScope, briefsReadyUntold, updateBriefScope, readCache, readLink, readUserState, signedIn, writeCache, writeUserState } from "./workspace.js";
+import { planList } from "./plan.js";
+import { CHANGE_KINDS, SINGULAR } from "./history.js";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "bin", "ferris.js");
 const FRESH_MS = 10 * 60 * 1000; // background refresh at most every 10 minutes
 const LISTEN_MS = 3 * 60 * 1000; // while the user is writing messages: what changed in Ferris, every 3 minutes
 const TASKS_MS = 10 * 60 * 1000; // the project's task list (numbers, titles, statuses) at most every 10 minutes
+const NEXT_MS = 30 * 60 * 1000; // what to do next: read again when the plan or the user's updates changed, else every 30 minutes
+const PLAN_KEEP_MS = 2 * 24 * 3600e3; // plan changes by others are kept two days for the news, like the updates
 const KNOWLEDGE_BUDGET_MS = 1500; // how long a message may wait for the project knowledge of the tasks it names
 const today = () => new Date().toLocaleDateString("en-CA");
 
@@ -61,6 +66,9 @@ const here = () => findStateHome() ?? "";
  */
 export function decide({ local, ferris, link, signed, raised = {} }) {
   const cands = [];
+  // documents go to Ferris on their own: Ferris is the project's state, so the local state's reminders and its
+  // comparison with Ferris stay quiet
+  const auto = Boolean(signed && link?.auto_sync === true && link?.project_id);
   // 1. waiting on the user now (Ferris): client questions and mentions in the linked project (or org), as ONE item,
   //    raised again only when something new arrives
   const seen = new Set();
@@ -79,12 +87,12 @@ export function decide({ local, ferris, link, signed, raised = {} }) {
     });
   }
   // 2. local state and Ferris disagree on a mapped deliverable
-  for (const d of ferris?.disagreements ?? []) {
-    cands.push({ rank: 2, keys: [raisedKey("diff", `${here()}:${d.deliverable}`)], ask: `Local project state and Ferris disagree on ${d.deliverable} "${d.title}": local says ${d.local} (as of ${d.as_of}), the Ferris epic "${d.epic_title}" is ${d.ferris}. Offer to check which is right; change nothing without the user's answer.`, fact: `Local state and Ferris differ on ${d.deliverable} (${d.local} vs ${d.ferris}).` });
+  for (const d of auto ? [] : ferris?.disagreements ?? []) {
+    cands.push({ rank: 2, keys: [raisedKey("diff", `${here()}:${d.deliverable}`)], ask: `Local project state and Ferris disagree on ${d.deliverable} "${d.title}": local says ${d.local} (as of ${d.as_of}), the Ferris deliverable "${d.ferris_title ?? d.epic_title}" is ${d.ferris}. Offer to check which is right; change nothing without the user's answer.`, fact: `Local state and Ferris differ on ${d.deliverable} (${d.local} vs ${d.ferris}).` });
   }
   // 3. local documents waiting, update due
   // an auto-update workspace keeps its instruction even when something else is the question
-  for (const d of local?.due ?? []) cands.push({ rank: 3, keys: [raisedKey("due", d.ws)], ask: d.line, fact: d.mode === "auto" ? d.line : d.fact });
+  for (const d of auto ? [] : local?.due ?? []) cands.push({ rank: 3, keys: [raisedKey("due", d.ws)], ask: d.line, fact: d.mode === "auto" ? d.line : d.fact });
   // 4. today's brief not opened (signed in, server offers it)
   const orgId = link?.organization_id;
   if (signed && orgId && ferris?.brief?.supported && !ferris?.brief?.opened_today) {
@@ -93,7 +101,7 @@ export function decide({ local, ferris, link, signed, raised = {} }) {
     cands.push({ rank: 4, keys: [raisedKey("brief", briefScope(orgId, link.project_id))], ask: `The user's Ferris daily brief for ${of} has not been opened today. Ask once, briefly, whether they want it; if yes, run \`ferris brief\` (in the background when you can) and present it. \`ferris brief --all\` is the whole day across projects.`, fact: `Today's Ferris brief for ${of} is available (\`ferris brief\`).` });
   }
   // 5. a linked local project has changes Ferris does not have
-  for (const s of ferris?.unsynced ?? []) cands.push({ rank: 5, keys: [raisedKey("sync", `${here()}:${s.slug}`)], ask: `Local project ${s.slug} has updates Ferris does not have yet. Offer \`ferris sync ${s.slug}\`.`, fact: `${s.slug} has changes not synced to Ferris.` });
+  for (const s of auto ? [] : ferris?.unsynced ?? []) cands.push({ rank: 5, keys: [raisedKey("sync", `${here()}:${s.slug}`)], ask: `Local project ${s.slug} has updates Ferris does not have yet. Offer \`ferris sync ${s.slug}\`.`, fact: `${s.slug} has changes not synced to Ferris.` });
 
   cands.sort((a, b) => a.rank - b.rank);
   // a candidate counts as raised when every part of it was raised today (a new waiting item makes it new again)
@@ -149,23 +157,9 @@ function refreshInBackground(cache, maxAge = FRESH_MS) {
   } catch {}
 }
 
-/** Local projects with a Ferris project (their own link, or the workspace's): [{slug, project}]. */
-function linkedLocalProjects(link) {
-  const home = findStateHome();
-  if (!home) return [];
-  try {
-    return fs
-      .readdirSync(path.join(home, "projects"))
-      .map((slug) => ({ slug, project: projectOf(slug, link) }))
-      .filter((x) => x.project);
-  } catch {
-    return [];
-  }
-}
-
 /** The linked project's tasks by number, with who holds them, for the task references in messages. At most every
  * TASKS_MS; kept in .ferris/cache/tasks.json. */
-async function refreshTasks(api, link) {
+async function refreshTasks(api, link, actorsP) {
   const old = readCache("tasks");
   if (old?.project_id === link.project_id && old.fetched_at && Date.now() - Date.parse(old.fetched_at) < TASKS_MS) return;
   const all = [];
@@ -174,7 +168,7 @@ async function refreshTasks(api, link) {
     all.push(...page);
     if (page.length < 200) break;
   }
-  const actors = listOf(await rest(api, `/projects/${link.project_id}/actors`).catch(() => []), "actors");
+  const actors = await actorsP;
   const name = Object.fromEntries(actors.map((a) => [a.actor_id, a.display_name]));
   const you = actors.find((a) => a.is_you)?.actor_id;
   const byNumber = {};
@@ -194,45 +188,104 @@ async function refreshTasks(api, link) {
   writeCache("tasks", { fetched_at: new Date().toISOString(), project_id: link.project_id, tasks: byNumber });
 }
 
-/** The Ferris half: fetch, compare and cache. Never throws. */
-export async function remoteFindings(link, api, cred) {
-  const out = { fetched_at: new Date().toISOString(), link_key: `${link.organization_id}:${link.project_id ?? ""}`, updates: [], next: [], disagreements: [], unsynced: [], brief: {}, failed: [] };
-  const tasks = [];
-  tasks.push(
-    recentUpdates(api, { days: 2, limit: 50, projectId: link.project_id, orgId: link.organization_id })
-      .then((b) => (out.updates = (b?.updates ?? []).slice(0, 30)))
-      .catch(() => out.failed.push("updates")),
+const planKey = (c) => `plan:${c.kind}:${c.id ?? `${c.item_id ?? ""}:${c.field_name}:${c.created_at}`}`;
+
+/**
+ * Plan changes (deliverables, milestones, requirements, workstreams, the goal) since `since`, by kind. null when no
+ * kind could be read. The server has no project-wide history of tasks: those come through the user's updates.
+ */
+async function planChangesSince(api, projectId, since, names) {
+  const read = await Promise.all(
+    CHANGE_KINDS.map((kind) =>
+      rest(api, `/projects/${projectId}/changes/${kind}`, { query: { since, limit: 50 } }).then(
+        (b) => listOf(b, "changes").map((c) => ({ kind, id: c.id, item_id: kind === "project" ? null : c[`${SINGULAR[kind]}_id`], field_name: c.field_name, actor_id: c.actor_id ?? null, actor_name: names.get(c.actor_id) ?? null, created_at: c.created_at })),
+        () => null,
+      ),
+    ),
   );
+  // a kind that could not be read loses this window's rows: the news is a summary, and the next read goes on
+  return read.every((r) => r === null) ? null : read.flatMap((r) => r ?? []);
+}
+
+/** The Ferris half: fetch, compare and cache. Never throws. */
+export async function remoteFindings(link, api) {
+  const out = { fetched_at: new Date().toISOString(), link_key: `${link.organization_id}:${link.project_id ?? ""}`, updates: [], next: [], plan_changes: [], disagreements: [], unsynced: [], brief: {}, failed: [] };
+  const cached = readCache("ferris");
+  const before = cached?.link_key === out.link_key ? cached : null;
+  const tasks = [];
+  const updatesP = recentUpdates(api, { days: 2, limit: 50, projectId: link.project_id, orgId: link.organization_id })
+    .then((b) => (out.updates = (b?.updates ?? []).slice(0, 30)))
+    .catch(() => (out.failed.push("updates"), null));
+  tasks.push(updatesP);
   if (link.project_id) {
+    // one read of the people, for the task list and for who changed the plan
+    const actorsP = rest(api, `/projects/${link.project_id}/actors`).then((b) => listOf(b, "actors"), () => []);
     tasks.push(
       (async () => {
-        // REST ranks for the caller by default on newer servers; older ones need the MCP tool and the actor
-        let na = await rest(api, `/projects/${link.project_id}/next-actions`).catch(() => null);
-        if (!na || na.error) {
-          const me = await myActor(api, link.project_id, cred.user_id);
-          if (!me) return;
-          na = await callTool(api, "get_next_actions", { project_id: link.project_id, actor_id: me });
+        const kept = Array.isArray(before?.plan_changes) ? before.plan_changes.filter((c) => Date.now() - Date.parse(c.created_at) < PLAN_KEEP_MS) : [];
+        const actors = await actorsP;
+        const you = actors.find((a) => a.is_you)?.actor_id;
+        const names = new Map(actors.map((a) => [a.actor_id, a.display_name ?? null]));
+        // since the last read, a minute back for clocks that differ; the first read covers the news window
+        const since = new Date((before?.plan_at ? Date.parse(before.plan_at) - 60e3 : Date.now() - PLAN_KEEP_MS)).toISOString();
+        const fetched = await planChangesSince(api, link.project_id, since, names);
+        if (fetched === null) {
+          out.failed.push("plan_changes");
+          out.plan_at = before?.plan_at; // read from the same point next time
+          out.plan_changes = kept;
+          return { planMoved: true };
         }
-        out.next = [...(na?.focus ?? []), ...(na?.continue ?? [])].slice(0, 3).map((n) => ({ task_id: n.task_id, task_number: n.task_number, title: n.title, reason: n.reason }));
-      })().catch(() => out.failed.push("next")),
+        out.plan_at = out.fetched_at;
+        // the rows read this time, by key: the next read counts only rows not among them as a move
+        out.plan_seen = fetched.map(planKey).slice(0, 250);
+        const seenBefore = new Set(Array.isArray(before?.plan_seen) ? before.plan_seen : []);
+        // what others changed, for the news; the user's own edits are not news to them (unknown without the people list)
+        const seen = new Set();
+        out.plan_changes = [...(you ? fetched.filter((c) => c.actor_id !== you) : []), ...kept]
+          .filter((c) => Date.now() - Date.parse(c.created_at) < PLAN_KEEP_MS && !seen.has(planKey(c)) && seen.add(planKey(c)))
+          .slice(0, 50);
+        return { planMoved: fetched.some((c) => !seenBefore.has(planKey(c))) };
+      })().then(async ({ planMoved }) => {
+        // what to do next is ranked on the server over the whole board: read it again only when something moved
+        await updatesP;
+        const key = (u) => `${u.type}:${u.task_id}:${u.date ?? ""}`;
+        const heardBefore = new Set((before?.updates ?? []).map(key));
+        const updatesMoved = out.failed.includes("updates") || out.updates.some((u) => !heardBefore.has(key(u)));
+        // a task written or a card answered here since the list was read (a marker a running refresh can't undo)
+        const stale = readCache("next_stale")?.at;
+        const old = before?.next_at && (Date.now() - Date.parse(before.next_at) >= NEXT_MS || (stale && Date.parse(stale) >= Date.parse(before.next_at)));
+        if (before?.next_at && !planMoved && !updatesMoved && !old) {
+          out.next = before.next ?? [];
+          out.next_at = before.next_at;
+          return;
+        }
+        try {
+          const na = await rest(api, `/projects/${link.project_id}/next-actions`);
+          out.next = [...(na?.focus ?? []), ...(na?.continue ?? [])].slice(0, 3).map((n) => ({ task_id: n.task_id, task_number: n.task_number, title: n.title, reason: n.reason }));
+          out.next_at = out.fetched_at;
+        } catch {
+          out.failed.push("next");
+        }
+      }).catch(() => out.failed.push("next")),
     );
+    tasks.push(refreshTasks(api, link, actorsP).catch(() => {}));
   }
   tasks.push(
     (async () => {
-      // each local project against its own Ferris project's epics
-      const mapped = linkedLocalProjects(link).filter((x) => readMap(x.slug)?.map?.length && readMap(x.slug)?.ferris_project_id === x.project.id);
+      // each local project against its own Ferris project's deliverables
+      if (link.auto_sync === true) return; // Ferris is the project's state: nothing to compare
+      const mapped = linkedLocals(link).filter((x) => readMap(x.slug)?.map?.length && readMap(x.slug)?.ferris_project_id === x.project.id);
       const byProject = {};
       for (const x of mapped) {
-        byProject[x.project.id] ??= Object.fromEntries(listOf(await rest(api, `/projects/${x.project.id}/epics`), "epics").map((e) => [e.id, e]));
+        byProject[x.project.id] ??= Object.fromEntries((await planList(api, x.project.id, "deliverables")).map((e) => [e.id, e]));
         out.disagreements.push(...disagreements(x.slug, byProject[x.project.id]).map((d) => ({ ...d, slug: x.slug, project_name: x.project.name })));
       }
     })().catch(() => out.failed.push("disagreements")),
   );
-  if (link.project_id) tasks.push(refreshTasks(api, link).catch(() => {}));
   const known = readCache("ferris")?.brief;
   tasks.push(
     (async () => {
-      // whether the server offers the brief: probed at most once a day, read-only (no pin, no prep)
+      // whether the brief can be read: checked at most once a day, read-only (no pin, no prep)
       if (known?.checked === today()) {
         out.brief.supported = known.supported;
       } else {
@@ -240,7 +293,7 @@ export async function remoteFindings(link, api, cred) {
           await fetchBrief(api, link.organization_id, { prep: false });
           out.brief.supported = true;
         } catch (e) {
-          out.brief.supported = e.unsupported ? false : Boolean(known?.supported);
+          out.brief.supported = Boolean(known?.supported);
         }
       }
       out.brief.checked = today();
@@ -285,21 +338,21 @@ export async function runCheck(args) {
       // async hook (Claude Code) or background refresh: fetch, cache, and say only what is new
       if (!link || !s) return 0;
       const before = readCache("ferris");
-      const now = await remoteFindings(link, api, s.cred);
+      const now = await remoteFindings(link, api);
       // Ferris down for a moment, or the sign-in gone: keep what the last good refresh found, and try again soon
       if (now.failed.includes("updates") && (now.failed.includes("next") || !link.project_id)) return 0;
       // a part that failed keeps its last good value; with none for this link yet, the next message tries again
       if (now.failed.includes("updates") && before?.link_key !== now.link_key) return 0;
       if (before?.link_key === now.link_key) {
-    // a copied part keeps the time it was last fetched, and is dropped once that is over 6 hours old
-    for (const k of now.failed) {
-      const at = before.part_at?.[k] ?? before.fetched_at;
-      if (Date.now() - Date.parse(at) < 6 * 3600e3) {
-        now[k] = before[k] ?? [];
-        (now.part_at ??= {})[k] = at;
+        // a copied part keeps the time it was last fetched, and is dropped once that is over 6 hours old
+        for (const k of now.failed) {
+          const at = before.part_at?.[k] ?? before.fetched_at;
+          if (Date.now() - Date.parse(at) < 6 * 3600e3) {
+            now[k] = before[k] ?? [];
+            (now.part_at ??= {})[k] = at;
+          }
+        }
       }
-    }
-  }
       writeCache("ferris", now);
       if (quiet) return 0;
       const usableBefore = before?.link_key === now.link_key && Date.now() - Date.parse(before.fetched_at) < 6 * 3600e3;
@@ -320,8 +373,16 @@ export async function runCheck(args) {
     }
 
     const local = localFindings(fmt, input);
-    if (local?.source === "compact") {
-      emit(fmt, { lines: local.compact || [], watchPaths: local.watchPaths });
+    if (hook.source === "compact") {
+      const lines = [...(local?.compact ?? [])];
+      // what the compacted part decided about the project can still be saved to Ferris: offered once a session
+      const key = `${today()}:session-note:${hook.session_id}`;
+      const raised = readUserState("raised") ?? {};
+      if (s && link?.project_id && hook.session_id && !raised[key]) {
+        writeUserState("raised", { ...raised, [key]: true });
+        lines.push(`[ferris] This conversation was just compacted. If it decided or learned something about ${link.project_name} that is not in Ferris yet (scope, dates, who does what, what the client said), offer once, at a natural pause, to save it as a session note: draft it, show it, and upload it only on the user's yes (the ferris skill, "Save the session"). Otherwise say nothing about it.`);
+      }
+      emit(fmt, { lines, watchPaths: local?.watchPaths });
       return 0;
     }
     if (!s) {
@@ -336,12 +397,16 @@ export async function runCheck(args) {
     const ferris = s && link ? { ...(usable ?? {}) } : null;
     if (ferris) {
       ferris.brief = { ...(usable?.brief ?? {}), opened_today: briefOpenedToday(link.organization_id, link.project_id) };
-      ferris.unsynced = linkedLocalProjects(link)
-        .filter(({ slug, project }) => {
-          const m = readMap(slug);
-          return m?.ferris_project_id === project.id && m.uploaded && Object.keys(m.uploaded).length && unsyncedFiles(slug)?.length;
-        })
-        .map(({ slug }) => ({ slug }));
+      // sent before and behind since; a workspace that sends on its own starts the send instead
+      if (link.auto_sync === true) autoSync(link);
+      else
+        ferris.unsynced = waiting(
+          linkedLocals(link).filter(({ slug, project }) => {
+            const m = readMap(slug);
+            return m?.ferris_project_id === project.id && Object.keys(m.uploaded ?? {}).length;
+          }),
+          { hash: false },
+        ).map(({ slug }) => ({ slug }));
     }
     const startup = !hook.source || hook.source === "startup";
     const d = startup
@@ -349,7 +414,9 @@ export async function runCheck(args) {
       : { question: null, facts: [] };
     if (d.question) rememberRaised(d.question.keys, hook.session_id);
     if (startup && usable?.updates) markHeard(usable.updates.filter((u) => WAITING.has(u.type)));
-    emit(fmt, { lines: render(d), watchPaths: local?.watchPaths });
+    const lines = render(d);
+    if (ferris && link?.auto_sync === true) lines.push(...autoSyncLines());
+    emit(fmt, { lines, watchPaths: local?.watchPaths });
   } catch {
     // a session start must never fail because of ferris
   }
@@ -360,15 +427,18 @@ export async function runCheck(args) {
 
 
 // ---- while the user works: each message (UserPromptSubmit) hears what changed in Ferris, gets the tasks it names, and
-// is offered a sync when the linked local project has documents Ferris does not. Local files first; the only network
+// sends the linked local projects' new documents (or offers to, when the workspace does not send on its own). Local files first; the only network
 // call that can delay a message is the knowledge search for the tasks it names, capped at KNOWLEDGE_BUDGET_MS.
 
 const updateKey = (u) => `${u.type}:${u.task_id ?? ""}:${u.date ?? ""}:${u.reason ?? ""}`;
 
-function markHeard(updates) {
+// an update has a type; a plan change does not
+const heardKey = (x) => (x.type ? updateKey(x) : planKey(x));
+
+function markHeard(items) {
   const h = readCache("heard") ?? {};
   const keys = new Set(h.keys ?? []);
-  for (const u of updates ?? []) keys.add(updateKey(u));
+  for (const x of items ?? []) keys.add(heardKey(x));
   writeCache("heard", { keys: [...keys].slice(-500) });
 }
 
@@ -381,19 +451,47 @@ const SAY = {
 };
 const say = (u) => (SAY[u.type] ?? ((x) => `${String(x.type).replace(/_/g, " ")}: T-${x.task_number} "${x.title}"`))(u) + (u.reason && !SAY[u.type] ? ` (${u.reason})` : "");
 
-/** New updates since the session start or the last message, for this workspace's project; the current task first. */
-export function newsLine(updates, link, heardKeys, current) {
+/** "Sam changed 2 milestones (target date) and the goal": others' plan changes by person, at most two people. */
+export function planSummary(changes) {
+  const byWho = new Map();
+  for (const c of changes) {
+    const who = c.actor_name ?? "someone";
+    if (!byWho.has(who)) byWho.set(who, new Map());
+    const kinds = byWho.get(who);
+    const k = kinds.get(c.kind) ?? { items: new Set(), fields: new Set() };
+    k.items.add(c.item_id ?? c.kind);
+    if (c.field_name) k.fields.add(c.kind === "project" && c.field_name === "description" ? "goal" : String(c.field_name).replace(/_/g, " "));
+    kinds.set(c.kind, k);
+  }
+  const people = [...byWho].map(([who, kinds]) => {
+    const what = [...kinds].map(([kind, k]) => {
+      if (kind === "project") return [...k.fields].includes("goal") && k.fields.size === 1 ? "the goal" : `the project (${[...k.fields].join(", ")})`;
+      const n = k.items.size;
+      return `${n} ${SINGULAR[kind]}${n === 1 ? "" : "s"} (${[...k.fields].join(", ")})`;
+    });
+    return `${who} changed ${what.join(", ")}`;
+  });
+  return people.slice(0, 2).join("; ") + (people.length > 2 ? `; and ${people.length - 2} more people` : "");
+}
+
+/**
+ * New updates since the session start or the last message, for this workspace's project, the current task first;
+ * then what others changed in the plan.
+ */
+export function newsLine(updates, link, heardKeys, current, planChanges = []) {
   const fresh = (updates ?? [])
     .filter((u) => !link.project_id || u.project_id === link.project_id)
     .filter((u) => !heardKeys.has(updateKey(u)));
-  if (!fresh.length) return { line: null, fresh };
+  const plan = (planChanges ?? []).filter((c) => !heardKeys.has(planKey(c)));
+  if (!fresh.length && !plan.length) return { line: null, fresh: [] };
   const rank = (u) => (u.task_number === current ? 0 : WAITING.has(u.type) ? 1 : 2);
   const sorted = [...fresh].sort((a, b) => rank(a) - rank(b));
   const parts = sorted.slice(0, 4).map((u) => say(u) + (u.task_number === current ? " (the task you are on)" : ""));
-  const more = sorted.length > 4 ? `; and ${sorted.length - 4} more (ferris updates)` : "";
+  if (sorted.length > 4) parts.push(`and ${sorted.length - 4} more (ferris updates)`);
+  if (plan.length) parts.push(`in the plan, ${planSummary(plan)} (ferris changes --since 2d)`);
   return {
-    line: `[ferris] New in Ferris since the last message: ${parts.join("; ")}${more}. Mention it briefly only if it matters to what the user is doing; change nothing because of it.`,
-    fresh,
+    line: `[ferris] New in Ferris since the last message: ${parts.join("; ")}. Mention it briefly only if it matters to what the user is doing; change nothing because of it.`,
+    fresh: [...fresh, ...plan],
   };
 }
 
@@ -447,22 +545,6 @@ async function taskLines(refs, link, api, signed) {
   return lines;
 }
 
-/** Linked local projects whose documents Ferris does not have yet, offered once per new set. */
-function syncLines(link) {
-  const offered = readCache("sync-offered") ?? {};
-  const lines = [];
-  for (const { slug, project } of linkedLocalProjects(link)) {
-    const files = unsyncedFiles(slug, { evenIfNeverSynced: true, projectId: project.id }) ?? [];
-    if (!files.length) continue;
-    const sig = files.map((f) => `${f.path}:${f.sha1}`).sort().join("|");
-    if (offered[slug] === sig) continue;
-    offered[slug] = sig;
-    lines.push(`[ferris] ${files.length} document${files.length === 1 ? "" : "s"} in local project ${slug} ${files.length === 1 ? "is" : "are"} not in Ferris (${project.name}) yet, so Ferris's knowledge and search do not have ${files.length === 1 ? "it" : "them"}. After answering, offer \`ferris sync ${slug}\` (show \`--dry-run\` first); upload nothing without a yes.`);
-  }
-  if (lines.length) writeCache("sync-offered", offered);
-  return lines;
-}
-
 async function onPrompt({ fmt, hook, link, api, signed, fresh }) {
   const lines = [];
   // a brief the user saw half-written has finished since (this workspace's scopes only)
@@ -479,7 +561,7 @@ async function onPrompt({ fmt, hook, link, api, signed, fresh }) {
     if (cache?.link_key === `${link.organization_id}:${link.project_id ?? ""}`) {
       const heard = new Set(readCache("heard")?.keys ?? []);
       const current = readCache("current")?.task_number;
-      const news = newsLine(cache.updates, link, heard, current);
+      const news = newsLine(cache.updates, link, heard, current, cache.plan_changes);
       if (news.line) {
         lines.push(news.line);
         markHeard(news.fresh);
@@ -490,6 +572,10 @@ async function onPrompt({ fmt, hook, link, api, signed, fresh }) {
     const refs = taskRefs(hook.prompt);
     if (refs.length) lines.push(...(await taskLines(refs, link, api, fresh)));
   }
-  if (signed) lines.push(...syncLines(link));
+  if (signed && link.auto_sync === true) {
+    // what the last background send did, then start the next one if documents are waiting
+    lines.push(...autoSyncLines());
+    autoSync(link);
+  } else if (signed) lines.push(...offerLines(link));
   if (lines.length) emit(fmt, { event: "UserPromptSubmit", lines });
 }

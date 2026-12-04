@@ -49,10 +49,23 @@ export function readCache(name) {
   return home ? readJson(path.join(cacheDir(home), `${name}.json`)) : null;
 }
 
+/**
+ * After a write to a task or a Flow card here, the next background refresh reads what to do next again. The time
+ * goes in its own file, which only this writes, so a refresh already running can't undo it.
+ */
+export function forgetNextSteps() {
+  writeCache("next_stale", { at: new Date().toISOString() });
+}
+
+/** Best-effort: the cache only saves requests, so a folder that can't be written (read-only, disk full) is skipped. */
 export function writeCache(name, obj) {
   const home = findStateHome();
   if (!home) return null;
-  writeJson(path.join(cacheDir(home), `${name}.json`), obj);
+  try {
+    writeJson(path.join(cacheDir(home), `${name}.json`), obj);
+  } catch {
+    return null;
+  }
   return obj;
 }
 
@@ -62,33 +75,36 @@ export function signedIn(api) {
   return cred ? { api, cred } : null;
 }
 
-/**
- * The signed-in user's actor in a project. The external API has no "me" for actors, so: the member row with the
- * user's id gives their name, and the project's human actor with that display name is theirs. Ambiguous or missing
- * matches return null rather than a guess. Cached per project.
- */
+/** The signed-in user's actor in a project: the one the server marks is_you, or null. Cached per project. */
 export async function myActor(api, projectId, userId) {
   const cache = readCache("actors") ?? {};
   const key = `${userId}:${projectId}`;
   if (cache[key]?.actor_id) return cache[key].actor_id;
   const actors = listOf(await rest(api, `/projects/${projectId}/actors`), "actors");
-  // newer servers mark the caller's actor; older ones need the name match below
   const marked = actors.find((a) => a.is_you === true);
-  if (marked || actors.some((a) => "is_you" in a)) {
-    if (!marked) return null;
-    cache[key] = { actor_id: marked.actor_id, at: new Date().toISOString() };
-    writeCache("actors", cache);
-    return marked.actor_id;
-  }
-  const members = listOf(await rest(api, `/projects/${projectId}/members`), "members");
-  const me = members.find((m) => m.user_id === userId);
-  if (!me?.name) return null;
-  const norm = (s) => String(s || "").trim().toLowerCase();
-  const hits = actors.filter((a) => a.actor_type !== "agent" && norm(a.display_name) === norm(me.name));
-  if (hits.length !== 1) return null;
-  cache[key] = { actor_id: hits[0].actor_id, at: new Date().toISOString() };
+  if (!marked) return null;
+  cache[key] = { actor_id: marked.actor_id, at: new Date().toISOString() };
   writeCache("actors", cache);
-  return hits[0].actor_id;
+  return marked.actor_id;
+}
+
+/** A project's tasks matching `query`, every page (the task list sends no has_more: a short page is the last). */
+export async function taskPages(api, projectId, query, max = 10000) {
+  const out = [];
+  for (let offset = 0; offset < max; offset += 200) {
+    const page = listOf(await rest(api, `/projects/${projectId}/tasks`, { query: { ...query, limit: 200, offset } }), "tasks");
+    out.push(...page);
+    if (page.length < 200) break;
+  }
+  return out;
+}
+
+const details = new Map();
+
+/** The project's own record (goal, organization, client company), read once per command. */
+export function projectDetails(api, projectId) {
+  if (!details.has(projectId)) details.set(projectId, rest(api, `/projects/${projectId}`).then((p) => p?.project ?? p ?? {}));
+  return details.get(projectId);
 }
 
 /** Projects of an org the user can see (all pages). */

@@ -617,6 +617,8 @@ def cmd_prompt(args):
             os.remove(sf)
         except OSError:
             pass
+        if ferris_link().get("auto_sync") is True:
+            return 0  # new documents go to Ferris on their own: no local update to offer
         today = datetime.date.today()
         lines = []
         for slug, ws, cfg in registered():
@@ -640,11 +642,38 @@ def cmd_prompt(args):
     return 0
 
 
+def ferris_link():
+    """This workspace's link to a Ferris project (.ferris/link.json, a local read), or {}."""
+    try:
+        import ferris_home
+        home = ferris_home.find()
+        if not home:
+            return {}
+        with open(os.path.join(home, "link.json"), encoding="utf-8") as f:
+            link = json.load(f)
+        return link if isinstance(link, dict) and link.get("project_id") else {}
+    except Exception:
+        return {}
+
+
+def ferris_project_name():
+    """The Ferris project this workspace is linked to, or None."""
+    return ferris_link().get("project_name") or None
+
+
 def cmd_precompact(args):
     """PreCompact: what the summary must keep, so a long update does not lose its place."""
     try:
         read_hook_input()
         enter_project_dir()
+        linked = ferris_project_name()
+        if linked:
+            # the session's project decisions survive the compaction, so they can still be saved to Ferris
+            sys.stdout.write(
+                "This workspace is linked to the Ferris project %s. The summary must keep, in the user's words where "
+                "possible, what this conversation decided or learned about that project and has not yet been written "
+                "to Ferris: scope calls, dates, who does what, what the client said or asked. Leave out code-only "
+                "work.\n" % linked)
         projects = all_projects()
         if not projects:
             return 0

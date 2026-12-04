@@ -8,13 +8,16 @@ import { listOf, rest } from "./client.js";
 import { match, needSignIn } from "./commands.js";
 import { printKnowledge, readTaskContext, requireContext } from "./knowledge.js";
 import { setCurrent, taskId } from "./task.js";
-import { orgProjects, readLink } from "./workspace.js";
+import { forgetNextSteps, orgProjects, readLink } from "./workspace.js";
+import { fmtDate, plainMarkdown, wrap } from "./format.js";
+import { printJson } from "./next.js";
 
-export const FLOW_HELP = `ferris flow [--project NAME] [--limit N] [--start T-123] [--wait SECONDS] [--json]
+export const FLOW_HELP = `ferris flow [--list] [--project NAME] [--limit N] [--start T-123] [--wait SECONDS] [--json]
   Your Flow cards in this workspace's project: the tasks waiting on you and ready now, most worth doing first, with
   Ferris's digest of each. In a terminal it goes through them one at a time: pick a button, skip, or stop. Cards Ferris
   has not prepared yet show their plain lines; reading asks Ferris to prepare them (as opening Flow does), and in a
-  terminal it waits up to --wait seconds (default 30) for them. --json lists the cards and waits for nothing.
+  terminal it waits up to --wait seconds (default 30) for them. --list shows every card at once instead of one at a
+  time. --json lists the cards and waits for nothing; with --list, only each card's headline, why and buttons.
 ferris flow answer <T-123|task-id> <button> [--input TEXT] [--person NAME] [--reason KEY] [--covered-by T-456]
                   [--project NAME] [--json]
   Press one button on one card, as you, after reading its task (ferris task T-123). Some buttons need --input (their
@@ -23,15 +26,6 @@ ferris flow answer <T-123|task-id> <button> [--input TEXT] [--person NAME] [--re
   up; when it would have told people, the drafts it made for them are shown.`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-function unsupported(e) {
-  if (/\((404|405)\)/.test(e.message)) {
-    const err = new CliError("this Ferris server does not offer Flow to the CLI yet");
-    err.unsupported = true;
-    return err;
-  }
-  return e;
-}
 
 async function projectFor(api, flag) {
   const link = readLink();
@@ -45,11 +39,7 @@ async function projectFor(api, flag) {
 }
 
 export async function fetchCards(api, projectId, { limit, start } = {}) {
-  try {
-    return await rest(api, `/projects/${projectId}/flow/cards`, { query: { limit, start } });
-  } catch (e) {
-    throw unsupported(e);
-  }
+  return rest(api, `/projects/${projectId}/flow/cards`, { query: { limit, start } });
 }
 
 const num = (c) => (c.task_number != null ? `T-${c.task_number}` : c.task_id.slice(0, 8));
@@ -66,10 +56,10 @@ function printCard(c, i, total) {
   line(`  ${ui.dim(`Card ${i + 1} of ${total}`)}  ${ui.accent(num(c))}  ${ui.bold(headline(c))}`);
   if (c.title && !headline(c).includes(c.title)) line(`  ${ui.dim(c.title)}`);
   const d = c.digest;
-  if (d?.sitrep) line(`  ${d.sitrep}`);
+  if (d?.sitrep) line(wrap(plainMarkdown(d.sitrep, ui.bold), 2));
   const why = d?.why_it_matters || c.brief?.why_it_matters;
-  if (why) line(`  ${ui.dim("Why it matters:")} ${why}`);
-  if (c.request?.text) line(`  ${ui.dim("Asked:")} ${c.request.text}`);
+  if (why) line(wrap(`${ui.dim("Why it matters:")} ${plainMarkdown(why, ui.bold)}`, 2));
+  if (c.request?.text) line(wrap(`${ui.dim("Asked:")} ${c.request.text}`, 2));
   for (const a of c.approval?.actions || []) {
     line(`  ${ui.warn("•")} ${a.headline ?? ""}${a.effect ? ui.dim(` — ${a.effect}`) : ""}`);
   }
@@ -125,11 +115,9 @@ async function pickReason(api, project, b) {
 }
 
 export async function answerCard(api, projectId, taskId, body) {
-  try {
-    return await rest(api, `/projects/${projectId}/flow/cards/${taskId}/answer`, { method: "POST", body });
-  } catch (e) {
-    throw unsupported(e);
-  }
+  const r = await rest(api, `/projects/${projectId}/flow/cards/${taskId}/answer`, { method: "POST", body });
+  forgetNextSteps();
+  return r;
 }
 
 // Flow buttons that start or end the user's own work on a task.
@@ -195,7 +183,7 @@ export async function runFlow(args) {
     options: {
       project: { type: "string" }, limit: { type: "string" }, start: { type: "string" }, wait: { type: "string" },
       input: { type: "string" }, person: { type: "string" }, reason: { type: "string" }, "covered-by": { type: "string" },
-      json: { type: "boolean" }, api: { type: "string" },
+      json: { type: "boolean" }, list: { type: "boolean" }, api: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   });
@@ -217,6 +205,14 @@ export async function runFlow(args) {
   }
   const read = () => fetchCards(api, project.id, { limit, start: startId });
   let r = values.json ? await read() : await spin(`Reading your Flow in ${project.name}`, read, { done: null });
+  if (values.json && values.list) {
+    const short = (c) => ({
+      ref: num(c), task_id: c.task_id, headline: headline(c), title: c.title ?? null,
+      why: c.digest?.why_it_matters || c.brief?.why_it_matters || null, asked: c.request?.text ?? null,
+      recommended: c.digest?.recommended?.button ?? null, buttons: (c.buttons || []).map((b) => b.key),
+    });
+    return printJson({ cards: (r.items || []).map(short), more: r.more ?? 0, preparing: r.preparing ?? 0 });
+  }
   if (values.json) return line(JSON.stringify(r, null, 1)), 0;
 
   const waitS = Math.max(0, Number(values.wait ?? 30));
@@ -234,14 +230,14 @@ export async function runFlow(args) {
 
   const cards = r.items || [];
   line("");
-  line(`  ${ui.accent("●")} ${ui.bold(`Flow · ${project.name}`)}  ${ui.dim(`${cards.length} card${cards.length === 1 ? "" : "s"}${r.more ? `, ${r.more} more after these` : ""}${r.finish ? ` · finish ${r.finish}` : ""}`)}`);
+  line(`  ${ui.accent("●")} ${ui.bold(`Flow · ${project.name}`)}  ${ui.dim(`${cards.length} card${cards.length === 1 ? "" : "s"}${r.more ? `, ${r.more} more after these` : ""}${r.finish ? ` · finish ${fmtDate(r.finish)}` : ""}`)}`);
   if (!cards.length) {
     info("Nothing waits on you here right now");
     line("");
     return 0;
   }
-  if (!ui.interactive) {
-    // piped or run by an agent: the list, and how to answer
+  if (!ui.interactive || values.list) {
+    // piped, run by an agent or asked for: the list, and how to answer
     for (const [i, c] of cards.entries()) {
       printCard(c, i, cards.length);
       const rec = c.digest?.recommended?.button;

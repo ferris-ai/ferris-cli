@@ -31,6 +31,9 @@ const PALETTE = {
   fg: [236, 230, 220],
 };
 
+// The square colors (green, yellow, purple, blue, orange) for the spinner and the Ferris wheel's cabins under the logo.
+const SQUARES = [[142, 191, 155], [230, 196, 92], [164, 138, 212], [138, 174, 224], [232, 149, 90]];
+
 function to256([r, g, b]) {
   const c = (v) => Math.round((v / 255) * 5);
   return 16 + 36 * c(r) + 6 * c(g) + c(b);
@@ -106,6 +109,54 @@ export function banner({ version, tagline = "project state for Claude Code, Code
   return lines.join("\n");
 }
 
+/**
+ * A blocky Ferris wheel under the logo: a ring of squares on an A-frame, with eight colored cabins on spokes that turn
+ * round the hub for a moment. Only on a terminal with color; otherwise it prints nothing.
+ */
+export async function ferrisWheel({ radius: R = 4, frames = 40, ms = 45 } = {}) {
+  if (!animate || !LEVEL || (out.columns || 80) < 50) return; // below 50 the banner has no logo to sit under
+  const span = R + 1;
+  const rim = rgb(mix(PALETTE.deep, [40, 34, 28], 0.35));
+  const pad = " ".repeat(2 + Math.max(0, Math.floor((LOGO[0].length - (2 * span + 1) * 2) / 2)));
+  const at = (x, y) => `${x},${y}`;
+  const frame = (angle) => {
+    const cells = new Map();
+    // the ring and the stand stay put
+    for (let y = -R; y <= R + 2; y++)
+      for (let x = -span; x <= span; x++) {
+        if (y <= R && Math.abs(Math.hypot(x, y) - R) < 0.5) cells.set(at(x, y), rim("□"));
+        else if (y > R && Math.abs(x) === y - R + 1) cells.set(at(x, y), rim("▪"));
+      }
+    // the spokes and cabins turn
+    for (let k = 0; k < 8; k++) {
+      const a = angle + (k * Math.PI) / 4;
+      for (let t = 1; t < R; t += 0.5) {
+        const c = at(Math.round(t * Math.cos(a)), Math.round(t * Math.sin(a)));
+        if (!cells.has(c)) cells.set(c, ui.dim("·")); // the ring stays whole
+      }
+      cells.set(at(Math.round(R * Math.cos(a)), Math.round(R * Math.sin(a))), rgb(SQUARES[k % 4])("■"));
+    }
+    cells.set(at(0, 0), ui.accent("◆"));
+    const rows = [];
+    for (let y = -R; y <= R + 2; y++) {
+      let row = "";
+      for (let x = -span; x <= span; x++) row += `${cells.get(at(x, y)) ?? " "} `;
+      rows.push(pad + row.trimEnd());
+    }
+    return rows;
+  };
+  const height = 2 * R + 3;
+  const step = Math.PI / 32;
+  hideCursor();
+  out.write(`${frame(0).join("\n")}\n`);
+  for (let i = 1; i <= frames; i++) {
+    await sleep(ms);
+    out.write(`\x1b[${height}A\r${frame(i * step).map((l) => `${l}\x1b[K`).join("\n")}\n`);
+  }
+  out.write("\n");
+  showCursor();
+}
+
 // ---------------------------------------------------------------- layout helpers
 
 /** ● Check   ● Skill   ○ Project   ○ Reminders  (done green, current orange, todo dim). */
@@ -141,17 +192,34 @@ export const info = (s) => line(`  ${ui.dim("·")} ${s}`);
 
 // ---------------------------------------------------------------- spinner
 
-const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+// Five squares that fill left to right, each in its own color, then empty the same way.
+const CELLS = 5;
+function squaresFrame(i) {
+  const t = i % (CELLS * 2 + 2);
+  return Array.from({ length: CELLS }, (_, k) => {
+    const lit = t <= CELLS ? k < t : k >= t - CELLS - 1;
+    return lit ? rgb(SQUARES[k])("■") : ui.dim("□");
+  }).join("");
+}
 let cursorHidden = false;
+// Ctrl-C while the cursor is hidden: Node's default exits without an "exit" event, which would leave it hidden
+const interrupted = () => {
+  out.write("\x1b[?25h\n");
+  process.exit(130);
+};
+const restoreCursor = () => out.write("\x1b[?25h");
 function hideCursor() {
   if (!animate || cursorHidden) return;
   cursorHidden = true;
   out.write("\x1b[?25l");
-  process.once("exit", () => out.write("\x1b[?25h"));
+  process.on("exit", restoreCursor);
+  process.on("SIGINT", interrupted);
 }
 function showCursor() {
   if (cursorHidden) out.write("\x1b[?25h");
   cursorHidden = false;
+  process.off("exit", restoreCursor);
+  process.off("SIGINT", interrupted);
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -167,13 +235,13 @@ export async function spin(text, fn, { done, minMs = 350 } = {}) {
   const draw = () => {
     const secs = (Date.now() - start) / 1000;
     const t = secs >= 2 ? ui.dim(` ${secs.toFixed(0)}s`) : "";
-    out.write(`\r\x1b[2K  ${ui.accent(FRAMES[i++ % FRAMES.length])} ${label}${t}`);
+    out.write(`\r\x1b[2K  ${squaresFrame(i++)} ${label}${t}`);
   };
   let timer;
   if (animate) {
     hideCursor();
     draw();
-    timer = setInterval(draw, 80);
+    timer = setInterval(draw, 90);
   }
   const clear = () => {
     if (timer) clearInterval(timer);

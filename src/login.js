@@ -6,7 +6,7 @@ import { loadCredential, removeCredential, saveCredential as storeSave, storeLab
 import { CliError, pkg } from "./paths.js";
 import { setupAfterLogin } from "./ferris/onboard.js";
 import { removeFerrisSkill } from "./ferris/skill.js";
-import { ask, banner, closePrompts, info, line, ok, spin, ui, warn } from "./ui.js";
+import { ask, banner, ferrisWheel, closePrompts, info, line, ok, spin, ui, warn } from "./ui.js";
 
 export const LOGIN_HELP = `ferris login [--api URL] [--no-browser] [--no-setup]
   Sign the CLI in to Ferris in your browser. The sign-in is kept in the macOS Keychain (or the system keyring, or
@@ -33,7 +33,10 @@ export async function runLogin(args) {
   const prev = loadCredential(api);
   const guided = ui.interactive && !values["no-setup"];
   // the first sign-in in a terminal is a first run of the signed-in side: the full banner, as ferris setup has
-  if (guided && !prev) line(banner({ version: pkg().version, tagline: "Ferris · your delivery projects, in your agent" }));
+  if (guided && !prev) {
+    line(banner({ version: pkg().version, tagline: "Ferris · your delivery projects, in your agent" }));
+    await ferrisWheel();
+  }
   else header("ferris login");
   if (prev?.email) info(`Signed in as ${prev.email} already; signing in again replaces it`);
   if (values["no-browser"] && !process.stdin.isTTY) throw new CliError("--no-browser asks you to paste the address back, so it needs a terminal");

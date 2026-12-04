@@ -2,22 +2,15 @@
 // the search_project_context tool), and the rule that a task's context is read before the CLI changes anything on it.
 import { CliError } from "../paths.js";
 import { line, ui } from "../ui.js";
-import { callTool, listOf, rest } from "./client.js";
+import { listOf, rest } from "./client.js";
 import { readUserState, writeUserState } from "./workspace.js";
+import { knowledgeParts, wrap } from "./format.js";
 
 // How long reading a task's context counts for its writes.
 const FRESH_MS = 2 * 60 * 60 * 1000;
 
-/** REST first; servers without the route (before it shipped) answer through the MCP tool. */
 export async function searchKnowledge(api, projectId, query, limit = 5) {
-  const q = String(query).slice(0, 500);
-  let body;
-  try {
-    body = await rest(api, `/projects/${projectId}/context`, { query: { query: q, limit } });
-  } catch (e) {
-    if (!/\((404|405)\)/.test(e.message)) throw e;
-    body = await callTool(api, "search_project_context", { project_id: projectId, query: q, limit });
-  }
+  const body = await rest(api, `/projects/${projectId}/context`, { query: { query: String(query).slice(0, 500), limit } });
   return listOf(body, "results").filter((r) => r?.text);
 }
 
@@ -28,8 +21,11 @@ export function printKnowledge(results, { title = "What the project knows", max 
   }
   line(`  ${ui.bold(title)}`);
   for (const r of results.slice(0, max)) {
-    const text = String(r.text).replace(/\s+/g, " ").trim();
-    line(`    · ${text.length > 280 ? `${text.slice(0, 277)}…` : text}${r.title ? ui.dim(`  (${r.title})`) : ""}`);
+    const k = knowledgeParts(r);
+    const fact = k.fact.length > 280 ? `${k.fact.slice(0, 277)}…` : k.fact;
+    line(wrap(`· ${fact}`, 4));
+    const where = [k.note, k.when, k.file].filter(Boolean).join(" · ");
+    if (where) line(ui.dim(wrap(where, 6)));
   }
 }
 

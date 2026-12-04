@@ -15,7 +15,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # ubuntu-latest (26.04) has no Python 3.9 build; 24.04 does
+        os: [ubuntu-24.04, macos-latest]
         node: [18, 20, 22]
     steps:
       - uses: actions/checkout@v4

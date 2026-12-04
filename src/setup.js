@@ -3,7 +3,7 @@ import { createWorkspace, nextCard, promptNew } from "./new.js";
 import { CliError, pkg, readMarker, tilde } from "./paths.js";
 import { findPython, runScriptAsync } from "./python.js";
 import { installSkill } from "./skill.js";
-import { banner, box, choose, chooseMany, closePrompts, confirm, fail, info, line, ok, spin, stepBar, ui, warn } from "./ui.js";
+import { banner, box, ferrisWheel, choose, chooseMany, closePrompts, confirm, fail, info, line, ok, spin, stepBar, ui, warn } from "./ui.js";
 import { openBrowser } from "./auth/oauth.js";
 import { resolveApi } from "./auth/session.js";
 import { loadCredential } from "./auth/store.js";
@@ -53,6 +53,7 @@ export async function runSetup(args) {
   const talk = ui.interactive && !yes;
   const { version } = pkg();
   line(banner({ version }));
+  await ferrisWheel();
 
   try {
     // ---- 1. machine

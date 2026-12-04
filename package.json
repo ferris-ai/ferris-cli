@@ -1,6 +1,6 @@
 {
   "name": "@ferris-ai/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The ferris CLI: installs the project-state skill for Claude Code and runs its state engine (evidence-backed project state from emails, chat, meeting notes and files).",
   "type": "module",
   "bin": {
