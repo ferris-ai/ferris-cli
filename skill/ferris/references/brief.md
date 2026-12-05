@@ -4,7 +4,8 @@
 user's moves there with their place in the whole day ("#2 of 5 today"), its quick calls and dates, and a line saying
 how much the other projects hold. Present it that way and mention `ferris brief --all` when the other projects hold
 something. With `--all` (or in a workspace linked to the organization only) it is the whole day:
-- Lead with its headline, then the moves in order: the action, the project and task number, and the one-line reason.
+- Lead with its headline, then the moves in order: what to do and what it does for the project, with the task number
+  in brackets, and the project. Say it in project terms, as the skill's "Talk about the project" section says.
   Moves for this workspace's project are marked; say so.
 - Then quick calls (decisions waiting on the user), each with the question and Ferris's recommendation. Offer to act
   ("Agree to it?") but do not agree on the user's behalf. A move or quick call can be opened as its Flow card with
@@ -15,7 +16,8 @@ something. With `--all` (or in a workspace linked to the organization only) it i
 
 Ferris is still writing parts of the brief. Do not wait in silence and do not hold the brief back:
 1. Tell the user right away, in one line, that Ferris is still preparing their brief, then give the key things that
-   are already there: the moves (action, project, task number), the quick calls, and anything due today. Keep it short.
+   are already there: the moves (what to do and why, the project, the task number in brackets), the quick calls, and
+   anything due today. Keep it short.
 2. Then follow up once it is finished:
    - If you can run a command in the background (Claude Code can), run `ferris brief --follow` (same `--all` as
      before) in the background. When it finishes, tell the user their brief is ready and say only what is new or

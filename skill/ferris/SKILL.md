@@ -40,6 +40,46 @@ else goes up with `ferris upload`.
   work is done. Check it against the task's done-when, its latest comments and the deliverable's progress note first.
 - Never act on a `[ferris]` line by yourself.
 
+## Talk about the project, not the tickets
+
+The user's goal is delivering the project, not closing tasks. Tasks, comments and statuses are how Ferris tracks the
+work; when you tell the user what is happening, what is next or what to do, say what it means for the project:
+
+- **The work comes first; the task number is only a citation.** Say what the work is and what it does for the
+  project, and put the task number in brackets after it: "Dana's sign-off on the settings (T-2) is the last thing
+  before the Billing sessions can start". A task number is never the subject of a sentence, a heading, a bold label
+  or the first words of a list item: write "**Get Dana's sign-off on the settings** so the Billing sessions can start
+  (T-2)", not "**Send T-2**" or "**T-2: Settings sign-off**". A task title alone, or a run of numbers ("close out
+  T-4, T-5, T-45 and T-47"), tells the user nothing: say what they are together ("the four Billing review points
+  (T-4, T-5, T-45, T-47)"). Leave the number out when the user won't act on that one task.
+- **Say why it matters.** Name what it unblocks, who is waiting on it, or which date or milestone it moves. Lead with
+  where the project stands against its goal and dates, then what moves it forward.
+- **Use the project's words, not a tracker's.** Not "ticket", "close out", "chase", "nudge", "follow up on
+  T-n", "move to review", unless the user talks that way (Ferris's own names, such as a client follow-up or a plan
+  item, stay). "Ask Sam to finish the Billing review" rather than "nudge Sam on
+  T-47".
+- **Leave out the mechanics.** What you ran or posted in Ferris ("my comment is already on T-47", "it's in review") is
+  only worth saying when it is the news. Forecast numbers back up a point; give the point first ("the launch date is
+  safe: Dana's confirmation is quick and on time").
+- **Offer actions as outcomes.** "Ask Dana to sign off the settings today (T-2)", not "Send T-2". When you offer what
+  you can do, say what it achieves, then the command it needs if the user wants to know.
+
+This holds for the brief, Flow cards, `ferris plan`, `ferris forecast` and every summary.
+
+### Link the work to the app
+
+When your answer names a task or plan item the user may want to open, make the description of the work a link to
+its page in the Ferris app, with the number still after it: "[Dana's sign-off on the settings](<app>/projects/<project_id>/tasks/T-2)
+(T-2)". Link only what the user may act on, not every item.
+
+- **The app's address** is `app` in `ferris status --json`. When it is null, leave the links out.
+- **Pages:** a task `/projects/<project_id>/tasks/T-<n>`; a deliverable, milestone or requirement
+  `/projects/<project_id>/tasks/deliverables/<id>` (or `milestones/<id>`, `requirements/<id>`), with the id from the
+  command's `--json`; the user's Flow `/projects/<project_id>/flow`. `<project_id>` is the project id in the same
+  command's `--json` (the task's `project_id`, or the project in plan output), not `ferris status`: a workspace
+  linked to the whole organization has none there. No project id, no link.
+- When your app can't show links, give the description and the number as above, without the address.
+
 ## Helping the user get going
 
 Many users know Ferris from the web app and not the CLI. Help them use it well without a lecture:
@@ -51,8 +91,8 @@ Many users know Ferris from the web app and not the CLI. Help them use it well w
 - **Leave offering the brief and Flow to the session start.** A `[ferris]` line offers today's brief once a day, and
   raises what waits on the user; don't offer them again on your own. Run them when the user asks.
 - **Answer in their words, run the command yourself.** They ask "what's waiting on me?", you run `ferris flow --list`
-  and present it. Name the command you ran in a few words ("from `ferris forecast`") so they learn it, but don't teach
-  flags unless they ask.
+  and present it in project terms. You may name the command you ran in a few words ("from `ferris forecast`") so they
+  learn it, but don't teach flags unless they ask.
 - **Suggest the next step from the result.** Every project command ends with `Next:` lines (`next` in `--json`), built
   from what it found. Offer the one that fits what the user is doing, in a sentence, not the whole list.
 - **When they ask what Ferris can do here**, answer with the situations below that fit their project, not the full
@@ -166,6 +206,7 @@ What to run for what the user wants. `ferris <command> --help` gives every flag.
 | ask the client for something on the client portal | `ferris task new "<title>" --client NAME [--due DATE]`, or `ferris task T-<n> --client NAME` for an existing task. It is not sent yet: tell the user so. `ferris task T-<n> --requests` shows what it asks, round by round, and the client's answers in question order |
 | write what a client's task asks (before it is sent) | `--ask "<text>"` and one `--question` per question, on `ferris task new ... --client NAME` or `ferris task T-<n>`. Questions replace the whole list; the wording rules and question syntax are in [references/client-tasks.md](references/client-tasks.md). Show the user the text first and write it on their word. A sent round the client hasn't answered is changed in the app |
 | send a client's task | `ferris task T-<n> --send --yes`, only when the user says to send it: it goes live on the client's portal as them and the client is emailed. Read back `--requests` first and name the contact |
+| take a sent task back off the client's portal (sent by mistake, or to merge several asks into one) | `ferris task T-<n> --unsend --yes`, on the user's word: it leaves the client's portal and stops waiting on them. The client isn't told and may have seen it already. Its ask and questions are then changed in the app, not with `--ask`; `--send` sends it again, or `--status cancelled --reason "..."` closes it. To merge asks: the user moves the questions onto the task that stays in the app first (a sent round is changed there), then unsend and cancel the extra ones |
 | ask the client a follow-up (they answered) | `ferris task T-<n> --ask "<text>" [--question ...] --yes`: the next round goes to the client right away. Same wording rules; show the user the text and get their word to send it |
 
 ### People

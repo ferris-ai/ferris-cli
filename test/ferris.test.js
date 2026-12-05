@@ -80,6 +80,10 @@ test("link: one organization is picked for you, the project by name; status and 
   const st = await s.json(["status", "--json"]);
   assert.equal(st.signed_in, true);
   assert.equal(st.link.project_name, "Vertex Rollout");
+  assert.equal(st.app, null, "a local API names no app");
+  const { appAddress } = await import("../src/ferris/commands.js");
+  assert.equal(appAddress("https://api.example.test"), "https://example.test");
+  assert.equal(appAddress("http://localhost:8000"), null);
 
   // mine = assigned (t1), created by me (t2), mentioning me (t3); not someone else's (t4) or finished work (t5);
   // the agent actor with my name is not me
@@ -1844,6 +1848,54 @@ test("task --send and follow-ups: ask first, --yes to go ahead; a sent task's --
   assert.equal(f.st.sends.at(-1), "t3");
   // a task that isn't the client's isn't sent
   assert.match((await s.run(["task", "T-1", "--send", "--yes"])).stderr, /isn't waiting to go to the client: give it to a contact with --client first/);
+});
+
+test("task --unsend: takes a sent task back off the client's portal, asks first, and it can go again", async (t) => {
+  const data = sampleData();
+  data.actors["p-vertex"].push({ actor_id: "a-priya", display_name: "Priya Client", actor_type: "contact" });
+  const { f, s } = await signedInWorkspace(t, data);
+  await s.run(["link", "--project", "vertex"]);
+  await s.run(["task", "T-2"]);
+  await s.run(["task", "T-2", "--client", "priya", "--ask", "Send the 2024 memo.", "--send", "--yes"]);
+  assert.equal(f.st.sends.at(-1), "t2");
+  assert.match((await s.run(["task", "T-2", "--send", "--yes"])).stderr, /to take it back: ferris task T-2 --unsend/);
+
+  let r = await s.run(["task", "T-2", "--unsend"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /Take T-2 back from Priya Client.*this changes what the client sees, so add --yes/);
+  assert.match((await s.run(["task", "T-2", "--unsend", "--send", "--yes"])).stderr, /--send or --unsend, not both/);
+  assert.match((await s.run(["task", "T-2", "--unsend", "--title", "X", "--yes"])).stderr, /each go on their own/);
+  assert.equal(f.st.unsends, undefined, "refused before the write");
+  // a task not read yet isn't taken back, and task new takes no --unsend
+  data.tasks["p-vertex"].find((x) => x.id === "t3").portal_task_state = "sent";
+  assert.match((await s.run(["task", "T-3", "--unsend", "--yes"])).stderr, /read T-3 first/);
+  assert.match((await s.run(["task", "new", "X", "--client", "priya", "--ask", "Q?", "--send", "--unsend", "--yes"])).stderr, /--unsend goes on a task that was sent/);
+  assert.equal(f.st.sends.length, 1, "task new with --unsend sends nothing");
+  r = await s.run(["task", "T-2", "--unsend", "--yes"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Took T-2 back from Priya Client: it is off their portal/);
+  assert.match(r.stdout, /ferris task T-2 --send/);
+  assert.deepEqual(f.st.unsends, ["t2"]);
+  assert.match((await s.run(["task", "T-2", "--unsend", "--yes"])).stderr, /isn't on the client's portal, so there is nothing to take back/);
+  assert.match((await s.run(["task", "T-2", "--requests"])).stdout, /Round 1 · sent .* · taken back/);
+  assert.equal(f.st.unsends.length, 1);
+
+  // it goes again, and --json says what happened
+  r = await s.run(["task", "T-2", "--send", "--yes"]);
+  assert.equal(r.status, 0, r.stderr);
+  const j = await s.json(["task", "T-2", "--unsend", "--yes", "--json"]);
+  assert.equal(j.unsent, true);
+  assert.equal(j.unsend.portal_task_state, "ready_to_send");
+  assert.ok(j.next.some((x) => x.command.includes("--send")), "an unanswered round can go again");
+
+  // an answered round isn't offered for a send again: it would ask what the client already told us
+  r = await s.run(["task", "T-2", "--send", "--yes"]);
+  assert.equal(r.status, 0, r.stderr);
+  data.requests.t2.rounds[0].responses = [{ answers: {}, actor_id: "a-priya", created_at: "2026-12-02T09:00:00Z" }];
+  r = await s.run(["task", "T-2", "--unsend", "--yes"]);
+  assert.match(r.stdout, /they had already answered it/);
+  assert.doesNotMatch(r.stdout, /--send/);
+  assert.doesNotMatch((await s.run(["task", "T-2", "--requests"])).stdout, /--send/);
 });
 
 test("task --requests: answers in question order, choices joined, files by name, gaps marked", async (t) => {

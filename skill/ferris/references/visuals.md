@@ -24,5 +24,6 @@ different: offer one only when the user is getting ready for a client call or a 
 their yes.
 
 Read the values from the command's `--json` output so dates, counts and names are exact, not retyped from the text.
-Use names and T-numbers, not ids, and write a mention as the person's name. Keep the text answer as well: the picture
+Label each task or deliverable by what the work is, with its T-number as a small secondary tag, never ids; write a
+mention as the person's name. Keep the text answer as well: the picture
 is extra, and the user may not be able to see it. If you can't show anything, answer in text as usual.

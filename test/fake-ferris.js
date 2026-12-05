@@ -438,6 +438,14 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
       st.sends = [...(st.sends ?? []), m[2]];
       return json(200, { task_id: m[2], portal_task_state: "sent" });
     }
+    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/request\/unsend$/)) && req.method === "POST") {
+      const t = (data.tasks[m[1]] ?? []).find((x) => x.id === m[2]);
+      // like the real unsend: only a live task comes back, and the round keeps its sent_at
+      if (!t || t.portal_task_state !== "sent") return json(400, { detail: "That task is not live on the client portal, so there is nothing to take back" });
+      t.portal_task_state = "ready_to_send";
+      st.unsends = [...(st.unsends ?? []), m[2]];
+      return json(200, { task_id: m[2], portal_task_state: "ready_to_send" });
+    }
     if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/tasks\/([^/]+)\/requests$/))) {
       const t = (data.tasks[m[1]] ?? []).find((x) => x.id === m[2]);
       return json(200, { task_id: m[2], portal_task_state: t?.portal_task_state ?? null, ...(data.requests?.[m[2]] ?? { current_round: null, rounds: [] }) });

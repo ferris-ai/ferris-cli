@@ -419,6 +419,7 @@ export async function runStatus(args) {
     workspace: home ? path.dirname(home) : workspaceRoot(),
     ferris_folder: home,
     api,
+    app: appAddress(api),
     signed_in: Boolean(s),
     email: s?.cred.email ?? null,
     link: link ?? null,
@@ -874,6 +875,13 @@ export const CONNECT_HELP = `ferris connect [--agent claude|codex|cursor]... [--
   Register the Ferris MCP server with your coding agents, so they can use Ferris's tools (tasks, documents, search).
   Each agent then signs in to Ferris itself the first time (Claude Code: /mcp; Codex: codex mcp login).
   For production the server is named "ferris"; another environment gets its own name (e.g. "ferris-dev").`;
+
+/** The Ferris app for an API: the API's address without "api.", or null when the API isn't named that way. */
+export function appAddress(api) {
+  const u = new URL(api);
+  if (!u.hostname.startsWith("api.")) return null;
+  return `${u.protocol}//${u.hostname.slice(4)}${u.port ? `:${u.port}` : ""}`;
+}
 
 export function serverName(api) {
   const host = new URL(api).hostname;

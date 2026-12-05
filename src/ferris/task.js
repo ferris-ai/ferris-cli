@@ -43,6 +43,8 @@ ferris task <T-123> [--ask TEXT] [--question Q]... [--questions JSON|@FILE|none]
   follow-up: the next round goes to the client right away, as "Ask a follow-up" does in the app.
 ferris task <T-123> --send [--yes]     send a client's task to the client, as you: it goes live on their portal (also
   with task new --client and --ask). Anything that reaches the client asks first; --yes skips that.
+ferris task <T-123> --unsend [--yes]   take a sent task back off the client's portal, as you: it stops waiting on
+  them, and they are not told (they may have seen it already). --send sends it again; --status cancelled --reason "..." closes it.
 ferris task <T-123> --commit           commit a task Ferris planned, as you: it becomes committed work
 ferris task <T-123> --blockers         what the task waits on and what waits on it
 ferris task <T-123> --history [--since DATE|monday|7d]   its changes, newest first, with who made them
@@ -170,7 +172,7 @@ const TASK_OPTIONS = {
   description: { type: "string" }, priority: { type: "string" }, due: { type: "string" }, deliverable: { type: "string" },
   owner: { type: "string" }, project: { type: "string" }, json: { type: "boolean" }, api: { type: "string" },
   commit: { type: "boolean" }, blockers: { type: "boolean" }, history: { type: "boolean" }, since: { type: "string" },
-  client: { type: "string" }, requests: { type: "boolean" }, send: { type: "boolean" }, yes: { type: "boolean", short: "y" },
+  client: { type: "string" }, requests: { type: "boolean" }, send: { type: "boolean" }, unsend: { type: "boolean" }, yes: { type: "boolean", short: "y" },
   ask: { type: "string" }, question: { type: "string", multiple: true }, questions: { type: "string" },
   help: { type: "boolean", short: "h" },
 };
@@ -248,6 +250,8 @@ function requestBody(values) {
 const writeRequest = (api, project, id, body) => rest(api, `/projects/${project.id}/tasks/${id}/request`, { method: "PUT", body });
 const sendRequest = (api, project, id) =>
   rest(api, `/projects/${project.id}/tasks/${id}/request/send`, { method: "POST" }).then((r) => (forgetNextSteps(), r));
+const unsendRequest = (api, project, id) =>
+  rest(api, `/projects/${project.id}/tasks/${id}/request/unsend`, { method: "POST" }).then((r) => (forgetNextSteps(), r));
 
 /** The client contact a task is with, by name, for "Send T-5 to Priya Shah?". */
 async function clientOf(api, project, task) {
@@ -257,9 +261,9 @@ async function clientOf(api, project, task) {
 }
 
 /** Anything that reaches the client asks first; --yes skips it, and off a terminal --yes is needed. */
-async function confirmSend(question, values) {
+async function confirmSend(question, values, why = "this reaches the client") {
   if (values.yes) return true;
-  if (!interactive) throw new CliError(`${question.replace(/\?$/, "")}: this reaches the client, so add --yes to go ahead`);
+  if (!interactive) throw new CliError(`${question.replace(/\?$/, "")}: ${why}, so add --yes to go ahead`);
   const go = await confirm(question, { yes: false });
   closePrompts();
   return go;
@@ -292,7 +296,7 @@ const asksSomething = (request, current) => Boolean((request && "ask" in request
  * `status` is the one the task will have after this command's edit. */
 function sendable(task, cr, ref, { request, status = task?.status, staging = false } = {}) {
   if (cr.sent && request) throw new CliError(`${ref} is already with the client: --ask or --question alone asks a follow-up, so drop --send`);
-  if (cr.sent) throw new CliError(`${ref} is already with the client. Once they answer, ask a follow-up: ferris task ${ref} --ask "..."`);
+  if (cr.sent) throw new CliError(`${ref} is already with the client. Once they answer, ask a follow-up: ferris task ${ref} --ask "..."; to take it back: ferris task ${ref} --unsend`);
   if (!staging && !SENDABLE.includes(cr.state)) throw new CliError(`${ref} isn't waiting to go to the client: give it to a contact with --client first`);
   if (CLOSED.includes(status)) throw new CliError(`${ref} is ${status}: reopen it before it goes to the client`);
   if (task?.commitment && task.commitment !== "committed") throw new CliError(`${ref} is planned, not agreed yet: ferris task ${ref} --commit first`);
@@ -300,8 +304,8 @@ function sendable(task, cr, ref, { request, status = task?.status, staging = fal
 }
 
 /** A declined confirm: nothing was sent. */
-function declined(values, text) {
-  if (values.json) return printJson({ sent: false, declined: true }, []);
+function declined(values, text, result = { sent: false }) {
+  if (values.json) return printJson({ ...result, declined: true }, []);
   line(`  ${text}`);
   return 0;
 }
@@ -391,21 +395,26 @@ export async function runTask(args) {
   if (positionals[0] === "new") {
     const title = positionals.slice(1).join(" ").trim();
     if (!title) throw new CliError('what is the task? ferris task new "Send the revised SOW"');
+    if (values.unsend) throw new CliError("--unsend goes on a task that was sent: ferris task T-<n> --unsend");
     return createTask(api, project, title, values);
   }
   const id = await taskId(api, project, positionals[0]);
   const base = `/projects/${project.id}/tasks/${id}`;
   const ref = refOf(positionals[0]);
 
-  const special = ["commit", "blockers", "history", "requests"].filter((k) => values[k]);
+  const special = ["commit", "blockers", "history", "requests", "unsend"].filter((k) => values[k]);
   const request = requestBody(values);
   const editing = EDIT_FLAGS.some((k) => values[k] !== undefined);
-  if (special.length > 1 || (special.length && (editing || request || values.resolution !== undefined || values.reason !== undefined))) throw new CliError("--commit, --blockers, --history and --requests each go on their own");
+  if (special.length > 1 || (special.length && (editing || request || values.resolution !== undefined || values.reason !== undefined))) throw new CliError("--commit, --blockers, --history, --requests and --unsend each go on their own");
   if (values.since !== undefined && !values.history) throw new CliError("--since goes with --history");
   if (values.blockers) return printBlockers(api, project, id, ref, { json: values.json });
   if (values.history) return printTaskHistory(api, project, id, ref, { since: sinceArg(values.since), json: values.json });
   if (values.commit) return commitTask(api, project, id, ref, values);
   if (values.requests) return printRequests(api, project, id, ref, values);
+  if (values.unsend) {
+    if (values.send) throw new CliError("--send or --unsend, not both");
+    return unsendTask(api, project, id, ref, values);
+  }
   if (values.send && !editing && !request) return sendTask(api, project, id, ref, values);
   if (values.owner && values.client) throw new CliError("--owner or --client: a client's task has the client as its one Responsible");
 
@@ -524,6 +533,27 @@ async function sendTask(api, project, id, ref, values) {
   return 0;
 }
 
+/** ferris task T-n --unsend: a sent client task comes back off the client's portal, silently, as you. */
+async function unsendTask(api, project, id, ref, values) {
+  requireContext(project.id, id, ref);
+  const base = `/projects/${project.id}/tasks/${id}`;
+  const [task, cr] = await Promise.all([rest(api, base).then(one), clientRound(api, base)]);
+  if (!cr.sent) throw new CliError(`${ref} isn't on the client's portal, so there is nothing to take back`);
+  const who = await clientOf(api, project, task);
+  const question = `Take ${ref} back from ${who}? It leaves their portal without telling them, and they ${cr.answered ? "already answered it" : "may have seen it"}`;
+  if (!(await confirmSend(question, values, "this changes what the client sees"))) return declined(values, "Nothing changed.", { unsent: false });
+  const done = await unsendRequest(api, project, id);
+  // an answered round sent again would ask the client what they already told us
+  const next = [
+    cr.answered ? step(cmd("task", ref, "--requests"), "what they answered") : step(cmd("task", ref, "--send"), "send it to the client again, as you"),
+    step(cmd("task", ref, "--status", "cancelled", "--reason", '"..."'), "close it for good"),
+  ];
+  if (values.json) return printJson({ ref, unsent: true, unsend: done }, next);
+  ok(`Took ${ref} back from ${who}: it is off their portal${cr.answered ? "; they had already answered it" : ""}`);
+  printNext(next);
+  return 0;
+}
+
 /** One answer as plain text: a choice list joined, a file by its name, yes/no for a tick box. */
 export function answerText(a) {
   if (a === null || a === undefined || a === "" || (Array.isArray(a) && !a.length)) return null;
@@ -551,7 +581,7 @@ async function printRequests(api, project, id, ref, values) {
   const open = !CLOSED.includes(task?.status);
   const next = [
     open && live && answered ? step(cmd("task", ref, "--ask", '"..."'), "ask a follow-up: it goes to the client") : null,
-    open && SENDABLE.includes(r.portal_task_state) && (current?.ask || current?.questions?.length) ? step(cmd("task", ref, "--send"), "send it to the client, as you") : null,
+    open && !answered && SENDABLE.includes(r.portal_task_state) && (current?.ask || current?.questions?.length) ? step(cmd("task", ref, "--send"), "send it to the client, as you") : null,
     files(rounds) ? step(cmd("download", ref), "the files the client sent") : null,
     step(cmd("task", ref), "the task with its comments"),
   ];
@@ -566,7 +596,9 @@ async function printRequests(api, project, id, ref, values) {
   const names = new Map(listOf(people, "actors").map((a) => [a.actor_id, a.display_name]));
   for (const round of rounds) {
     const responses = round.responses ?? [];
-    const state = !round.sent_at ? "not sent yet" : responses.length ? `sent ${fmtDate(round.sent_at)} · answered` : `sent ${fmtDate(round.sent_at)} · waiting on the client`;
+    // unsend keeps the round's sent date: taken back, it waits on nobody
+    const waiting = round === current && SENDABLE.includes(r.portal_task_state) ? "taken back" : "waiting on the client";
+    const state = !round.sent_at ? "not sent yet" : responses.length ? `sent ${fmtDate(round.sent_at)} · answered` : `sent ${fmtDate(round.sent_at)} · ${waiting}`;
     line(`  ${ui.bold(`Round ${round.round ?? "?"}`)} ${ui.dim(`· ${state}`)}`);
     if (round.ask) line(wrap(plainMarkdown(String(round.ask)), 4));
     const questions = (round.questions ?? []).filter(Boolean);

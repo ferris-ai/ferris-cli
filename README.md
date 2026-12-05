@@ -229,6 +229,7 @@ ferris task new "Send the tax samples" --client Jordan   # a client's task on th
 ferris task T-12 --requests   # what a client's task asks them, round by round, and their answers
 ferris task T-12 --ask "Jordan, please send the signed memo." --question "file: The signed memo"   # before it is sent
 ferris task T-12 --send   # send it to Jordan, as you (asks first)
+ferris task T-12 --unsend   # take it back off Jordan's portal, without telling them (asks first)
 ferris task T-12 --ask "And the 2025 memo?"   # once Jordan answered: a follow-up that goes out right away
 ferris changes --since monday   # what changed in the plan: item, field, old → new, who and when
 ferris research "tax codes" --org   # the project, its software banks and the organization, grouped by source

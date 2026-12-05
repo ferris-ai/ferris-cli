@@ -42,7 +42,8 @@ There are two ways, and they work the same in Claude Code, Codex, Cursor or any 
 
 Running it with the user:
 1. Run `ferris flow --list`, then `ferris task T-<number>` for the first card, so you know the task before the user
-   decides. Show that card only: its number and headline, Ferris's sitrep and why it matters, what was
+   decides. Show that card only: its headline (the task number in brackets after it), what it means for the project (Ferris's sitrep and why it
+   matters, in project terms), what was
    asked (or, for an allow, each action and its effect), and the buttons, with Ferris's recommended one first and its
    reason (`*` marks it in the list; `recommended` in `--json`). A card whose digest is still being prepared shows its plain lines; say
    so and go on.
