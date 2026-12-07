@@ -39,6 +39,7 @@ All notable changes to this project are listed here. The format follows [Keep a 
 - `ferris sync`: send a local project's documents to its Ferris project. It lists them first, asks, and sends only files Ferris does not have yet or that changed since they were sent; a changed file replaces its document in Ferris.
 - `ferris connect` registers the Ferris MCP server with Claude Code, Codex and Cursor; `ferris api` and `ferris token` call Ferris as you from scripts; `ferris install skill ferris` installs the `ferris` skill for the signed-in commands.
 - Signed in, the session-start check ranks what waits on you in Ferris with the local reminders and gives the agent at most one question at session start. Each message also brings news from Ferris once, the tasks it names, and documents Ferris does not have yet.
+- `ferris brief` shows a paused project as one line, the next milestone and its progress note, and "(client date)" on a milestone date the client set; a status that already gives the days late isn't followed by them again. `ferris flow` says when a project is paused and shows where each card's task sits in the plan (workstream › deliverable and its open milestones, missed ones marked); `ferris flow --list --json` gives each project's `paused`. The ferris skill says Commit on a planned task only agrees to it (it stays to do). These need the Ferris server release that adds milestones, progress notes and paused projects to the brief and Flow.
 
 ### Fixed
 

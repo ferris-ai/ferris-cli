@@ -678,7 +678,12 @@ export async function fetchBrief(api, orgId, { prep, projectId }) {
 function printComing(cu) {
   const coming = [
     ...(cu?.meetings || []).map((m) => `${m.name ?? m.title ?? "Meeting"} ${ui.dim(m.starts_at ?? m.start ?? "")}`),
-    ...(cu?.deadlines || []).map((d) => `${d.label} ${ui.dim(`${d.project_name ?? ""} · ${fmtDate(d.date)}`)}`),
+    ...(cu?.deadlines || []).map((d) => {
+      // a milestone's date, marked when the client set it
+      const label = d.kind === "milestone" ? `Milestone: ${d.label}` : d.label;
+      const source = d.date_source === "client" ? " (client date)" : "";
+      return `${label} ${ui.dim(`${d.project_name ?? ""} · ${fmtDate(d.date)}${source}`)}`;
+    }),
   ];
   if (!coming.length) return false;
   line(`  ${ui.bold("Coming up")}`);
@@ -718,10 +723,15 @@ function printBrief(b, link) {
     // days_late below zero is time to spare before the target
     const late = p.summary?.days_late;
     const health = { on_track: "on track", at_risk: "at risk", off_track: "off track", late: "late" }[p.health] ?? null;
-    const status = [p.status_label ?? health, late > 0 ? `${days(late)} late` : null, p.summary?.target_date ? `target ${fmtDate(p.summary.target_date)}` : null].filter(Boolean).join(" · ");
+    const label = p.status_label ?? health;
+    // a paused project has no forecast; a label that already gives the days late isn't repeated
+    const status = p.paused
+      ? "Paused"
+      : [label, late > 0 && !/days? late/i.test(label ?? "") ? `${days(late)} late` : null, p.summary?.target_date ? `target ${fmtDate(p.summary.target_date)}` : null].filter(Boolean).join(" · ");
     line(`  ${ui.accent("●")} ${ui.bold(p.name ?? link?.project_name ?? "This project")}${status ? `  ${ui.dim(status)}` : ""}  ${ui.dim(b.for_date ? fmtDate(b.for_date) : "")}`);
     // "Up next" so it doesn't read like the "Next:" command lines at the bottom
-    if (p.next) line(wrap(`${ui.dim("Up next:")} ${String(p.next).replace(/^next:\s*/i, "")}`, 2));
+    if (p.next && !p.paused) line(wrap(`${ui.dim("Up next:")} ${String(p.next).replace(/^next( milestone)?:\s*/i, (_, m) => (m ? "Milestone: " : ""))}`, 2));
+    if (p.note?.text && !p.paused) line(wrap(`${ui.dim(`Note${p.note.name ? ` on ${p.note.name}` : ""}:`)} ${p.note.text}`, 2));
   } else {
     line(`  ${ui.accent("●")} ${ui.bold(b.headline || "Today's brief")}  ${ui.dim(b.for_date ?? "")}`);
   }

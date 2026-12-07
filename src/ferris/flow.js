@@ -51,10 +51,27 @@ function findCard(cards, ref) {
   return cards.find((c) => c.task_id === ref) ?? cards.find((c) => String(c.task_number) === n) ?? null;
 }
 
+/** Where the task sits in the project's plan: workstream › deliverable, and the open milestones it counts toward. */
+function planLine(plan) {
+  if (!plan?.deliverable) return "";
+  const place = [plan.workstream?.name, plan.deliverable.title].filter(Boolean).join(" › ");
+  const milestones = (plan.milestones || [])
+    .filter((m) => m.status !== "met" && m.status !== "cancelled")
+    .map((m) => {
+      const name = m.name || "Milestone";
+      if (m.status === "missed") return `${name} missed`;
+      if (m.overdue) return `${name} overdue`;
+      return m.target_date ? `${name} ${fmtDate(m.target_date)}` : name;
+    });
+  return [place, ...milestones].join(" · ");
+}
+
 function printCard(c, i, total) {
   line("");
   line(`  ${ui.dim(`Card ${i + 1} of ${total}`)}  ${ui.accent(num(c))}  ${ui.bold(headline(c))}`);
   if (c.title && !headline(c).includes(c.title)) line(`  ${ui.dim(c.title)}`);
+  const where = planLine(c.plan);
+  if (where) line(wrap(ui.dim(where), 2));
   const d = c.digest;
   if (d?.sitrep) line(wrap(plainMarkdown(d.sitrep, ui.bold), 2));
   const why = d?.why_it_matters || c.brief?.why_it_matters;
@@ -211,7 +228,7 @@ export async function runFlow(args) {
       why: c.digest?.why_it_matters || c.brief?.why_it_matters || null, asked: c.request?.text ?? null,
       recommended: c.digest?.recommended?.button ?? null, buttons: (c.buttons || []).map((b) => b.key),
     });
-    return printJson({ cards: (r.items || []).map(short), more: r.more ?? 0, preparing: r.preparing ?? 0 });
+    return printJson({ cards: (r.items || []).map(short), more: r.more ?? 0, preparing: r.preparing ?? 0, paused: r.paused ?? false });
   }
   if (values.json) return line(JSON.stringify(r, null, 1)), 0;
 
@@ -231,6 +248,7 @@ export async function runFlow(args) {
   const cards = r.items || [];
   line("");
   line(`  ${ui.accent("●")} ${ui.bold(`Flow · ${project.name}`)}  ${ui.dim(`${cards.length} card${cards.length === 1 ? "" : "s"}${r.more ? `, ${r.more} more after these` : ""}${r.finish ? ` · finish ${fmtDate(r.finish)}` : ""}`)}`);
+  if (r.paused) info("This project is paused: only decisions and questions are shown");
   if (!cards.length) {
     info("Nothing waits on you here right now");
     line("");

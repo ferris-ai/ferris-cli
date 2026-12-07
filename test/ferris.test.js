@@ -180,6 +180,43 @@ test("brief: an error when it cannot be read; a project workspace gets its proje
   assert.equal(f.st.prepCalls, 1, "--no-prep does not prepare");
 });
 
+test("brief: a paused project is one line; a milestone's date says who set it, and a note is shown", async (t) => {
+  const data = sampleData();
+  data.brief = {
+    for_date: "2026-11-12",
+    headline: "One thing needs you",
+    moves: [],
+    projects: [{ project_id: "p-vertex", name: "Vertex Rollout", status_label: "Beta overdue", paused: false, next: "Beta was due Nov 10 (client date) · not met", note: { text: "Waiting on the client's test data.", about: "milestone", name: "Beta" }, summary: { days_late: 4 } }],
+    quick_calls: [],
+    coming_up: { meetings: [], deadlines: [{ kind: "milestone", label: "Launch", date: "2026-11-20", date_source: "client", project_id: "p-vertex", project_name: "Vertex Rollout" }] },
+  };
+  const { s } = await signedInWorkspace(t, data);
+  await s.run(["link", "--project", "vertex"]);
+
+  const r = await s.run(["brief", "--no-prep"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Vertex Rollout {2}Beta overdue · 4 days late/);
+  assert.match(r.stdout, /Up next: Beta was due Nov 10 \(client date\) · not met/);
+  assert.match(r.stdout, /Note on Beta: Waiting on the client's test data\./);
+  assert.match(r.stdout, /Milestone: Launch Vertex Rollout · .* \(client date\)/);
+
+  data.brief.projects[0] = { ...data.brief.projects[0], status_label: "4 days late", next: "Next milestone: Launch · Nov 20 (client date)" };
+  const late = await s.run(["brief", "--no-prep"]);
+  assert.match(late.stdout, /Vertex Rollout {2}4 days late {2}/);
+  assert.doesNotMatch(late.stdout, /late · 4 days late/);
+  assert.match(late.stdout, /Up next: Milestone: Launch · Nov 20 \(client date\)/);
+
+  data.brief.projects[0] = { ...data.brief.projects[0], status_label: "2 late" };
+  assert.match((await s.run(["brief", "--no-prep"])).stdout, /Vertex Rollout {2}2 late · 4 days late/);
+
+  data.brief.coming_up.deadlines[0].date_source = "internal";
+  data.brief.projects[0] = { ...data.brief.projects[0], status_label: "Beta overdue", paused: true };
+  const paused = await s.run(["brief", "--no-prep"]);
+  assert.match(paused.stdout, /Vertex Rollout {2}Paused {2}/);
+  assert.doesNotMatch(paused.stdout, /Up next|Note on|days late|Beta overdue/);
+  assert.match(paused.stdout, /Milestone: Launch Vertex Rollout · [^\n(]*\n/);
+});
+
 test("brief still being written: shows what is ready, follows in the background, and the next message hears once", async (t) => {
   const data = sampleData();
   data.brief = {
@@ -238,6 +275,15 @@ test("flow: the project's cards with their digests and buttons, and answers made
         brief: { headline: "Approve: Managed-app environments", why_it_matters: "T-202 waits on it" },
         buttons: [{ key: "approve", label: "Approve" }, { key: "request_changes", label: "Ask for changes", input_label: "What should change?" }],
         impact: { unblocks_count: 1 },
+        plan: {
+          workstream: { name: "Platform" }, deliverable: { title: "Test environments" },
+          milestones: [
+            { name: "Beta", target_date: "2026-11-10", status: "missed", overdue: false },
+            { name: "Pilot", target_date: "2026-11-20", status: "planned", overdue: true },
+            { name: "Launch", target_date: "2026-12-10", status: "planned", overdue: false },
+            { name: "Kickoff", target_date: "2026-10-01", status: "met", overdue: false },
+          ],
+        },
         digest: { headline: "Jacob's environments are ready for you", sitrep: "Both environments are set up.", recommended: { button: "approve", reason: "It matches the plan" } },
       },
       {
@@ -262,7 +308,8 @@ test("flow: the project's cards with their digests and buttons, and answers made
   assert.equal(cards.items.length, 2);
   assert.equal(cards.preparing, 1);
   const short = await s.json(["flow", "--list", "--json"]);
-  assert.deepEqual(Object.keys(short), ["cards", "more", "preparing", "next"]);
+  assert.deepEqual(Object.keys(short), ["cards", "more", "preparing", "paused", "next"]);
+  assert.equal(short.paused, false);
   assert.equal(short.cards[0].ref, "T-406");
   assert.equal(short.cards[0].recommended, "approve");
   assert.ok(short.cards[0].buttons.includes("request_changes"));
@@ -272,6 +319,13 @@ test("flow: the project's cards with their digests and buttons, and answers made
   assert.equal(list.status, 0, list.stderr);
   assert.match(list.stdout, /Flow · Vertex Rollout/);
   assert.match(list.stdout, /T-406 {2}Jacob's environments are ready for you/);
+  assert.match(list.stdout, /Platform › Test environments · Beta missed · Pilot overdue · Launch Dec 10/);
+  assert.doesNotMatch(list.stdout, /Kickoff/);
+  assert.doesNotMatch(list.stdout, /project is paused/);
+  data.flowPaused = true;
+  assert.match((await s.run(["flow"])).stdout, /This project is paused: only decisions and questions are shown/);
+  assert.equal((await s.json(["flow", "--list", "--json"])).paused, true);
+  data.flowPaused = false;
   assert.match(list.stdout, /Ferris recommends: It matches the plan/);
   assert.match(list.stdout, /Buttons: approve\*, request_changes \(needs --input: What should change\?\)/);
   assert.match(list.stdout, /T-12 {2}Follow up: Tax codes from Marco/);

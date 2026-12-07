@@ -17,6 +17,9 @@ through my Flow"), Flow decides what comes next and how:
      questions and results as comments on the task as they happen, not all at the end. Move its status as the work
      moves: `review` when it is ready for someone to check, `blocked` (with a comment saying on what) when it cannot go
      on. Finish with the card's "Mark done" (`mark_done`) or `--status completed --resolution "<what was done>"`.
+   - Commit it? (a planned task assigned to the user that nobody agreed to yet): "Commit" (`commit`) agrees to it and
+     leaves it to do, not started; Flow then shows it as work to do, worked as above. Otherwise Later to put it off, Not
+     for me when it isn't theirs, or Not needed to drop it.
 4. Then the next card.
 
 Flow is the guide, not a fence. By default the agent works this way: Flow's order, Flow's buttons, comments and status

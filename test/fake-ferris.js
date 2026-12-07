@@ -548,7 +548,7 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
       const ordered = start ? [...all.filter((c) => c.task_id === start), ...all.filter((c) => c.task_id !== start)] : all;
       const limit = Number(u.searchParams.get("limit") || 8);
       const items = ordered.slice(0, limit);
-      return json(200, { project_id: m[1], items, more: ordered.length - items.length, finish: "2026-12-01", preparing: items.filter((c) => c.digest == null).length });
+      return json(200, { project_id: m[1], items, more: ordered.length - items.length, finish: "2026-12-01", preparing: items.filter((c) => c.digest == null).length, ...(data.flowPaused ? { paused: true } : {}) });
     }
     if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/flow\/cards\/([^/]+)\/answer$/)) && req.method === "POST") {
       if (!data.flow) return json(404, { detail: "Not Found" });
