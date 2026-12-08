@@ -763,7 +763,7 @@ test("install-hook under the CLI makes the session start ferris check, plus an a
   const cursor = JSON.parse(fs.readFileSync(path.join(s.ws, ".cursor", "hooks.json"), "utf8"));
   assert.match(cursor.hooks.sessionStart[0].command, /ferris\.js' check --format cursor 2>\/dev\/null \|\| python3 .*watch\.py'? check --format cursor 2>\/dev\/null \|\| true$/);
   assert.match((await s.run(["watch", "install-hook", "--agent", "claude"])).stdout, /no change/);
-  assert.match((await s.run(["doctor"])).stdout, /reminders on \(this workspace\)|skill not installed/);
+  assert.match((await s.run(["doctor"])).stdout, /reminders on \(this workspace\)|skill (is )?not installed/);
   await s.run(["watch", "uninstall-hook", "--agent", "claude", "--agent", "cursor"]);
   const after = JSON.parse(fs.readFileSync(path.join(s.ws, ".claude", "settings.local.json"), "utf8"));
   assert.equal(after.hooks, undefined, "every entry ferris wrote is gone");
