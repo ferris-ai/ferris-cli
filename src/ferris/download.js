@@ -129,12 +129,24 @@ export async function taskAttachments(api, projectId, id) {
   return listOf(await rest(api, `/projects/${projectId}/tasks/${id}/attachments`), "attachments");
 }
 
+/**
+ * Who approved a draft in Flow, and whether it was saved again since. Nothing when no one approved it (a task
+ * closed with Approve and close records no approval), for other files, or from a server that doesn't send it.
+ */
+export function draftReview(a, names = new Map()) {
+  const approval = a.type === "draft_artifact" && a.version != null ? a.approval : null;
+  if (!approval) return "";
+  const who = names.get(approval.by_actor_id);
+  const by = who ? ` by ${who}` : "";
+  return approval.version === a.version ? ` · approved${by}` : ` · v${a.version} saved after v${approval.version} was approved${by}`;
+}
+
 /** The numbered attachment lines `ferris task` and `ferris download` print. */
-export function printAttachments(items, ref) {
+export function printAttachments(items, ref, names = new Map()) {
   items.forEach((a, i) => {
     const kind = KINDS[a.type] ?? a.type ?? "";
     const label = a.label && a.label !== a.filename ? ` · ${a.label}` : "";
-    line(`  ${String(i + 1).padStart(3)}  ${a.filename ?? a.label ?? a.id}  ${ui.dim(`${kind}${label}${a.created_at ? ` · ${fmtDate(a.created_at)}` : ""}`)}`);
+    line(`  ${String(i + 1).padStart(3)}  ${a.filename ?? a.label ?? a.id}  ${ui.dim(`${kind}${label}${draftReview(a, names)}${a.created_at ? ` · ${fmtDate(a.created_at)}` : ""}`)}`);
   });
   if (items.length) info(`ferris download ${ref} <number> saves one; --all saves them all`);
 }
@@ -176,8 +188,10 @@ export async function runDownload(args) {
   if (!refs.length && !values.all) {
     if (values.json) return line(JSON.stringify({ attachments: items }, null, 1)), 0;
     if (!items.length) return info(`${ref} has no attachments`), 0;
+    // the approver's name, only when a draft has an approval to name
+    const people = items.some((a) => a.approval) ? await rest(api, `/projects/${project.id}/actors`).catch(() => ({})) : {};
     line("");
-    printAttachments(items, ref);
+    printAttachments(items, ref, new Map(listOf(people, "actors").map((a) => [a.actor_id, a.display_name])));
     line("");
     return 0;
   }

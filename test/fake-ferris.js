@@ -66,7 +66,7 @@ export function sampleData() {
     attachments: {
       t1: [
         { id: "a1111111-1111-4111-8111-111111111111", type: "input_file", label: "SOW", filename: "sow.pdf", created_at: "2026-11-02T10:00:00Z" },
-        { id: "a2222222-2222-4222-8222-222222222222", type: "draft_artifact", label: "Tax code map", filename: "tax-codes.xlsx", created_at: "2026-11-05T10:00:00Z" },
+        { id: "a2222222-2222-4222-8222-222222222222", type: "draft_artifact", label: "Tax code map", filename: "tax-codes.xlsx", created_at: "2026-11-05T10:00:00Z", version: 3, approval: { version: 2, by_actor_id: "a-sam", at: "2026-11-06T09:00:00Z" } },
         { id: "a3333333-3333-4333-8333-333333333333", type: "promoted_artifact", label: null, filename: "../../etc/evil.txt", created_at: "2026-11-06T10:00:00Z" },
       ],
     },

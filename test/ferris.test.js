@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { decide, taskRefs } from "../src/ferris/check.js";
 import { proposeMap } from "../src/ferris/commands.js";
 import { answerText, parseQuestion } from "../src/ferris/task.js";
+import { draftReview } from "../src/ferris/download.js";
 import { isDay } from "../src/ferris/format.js";
 import { dropMirrors, groupBursts } from "../src/ferris/history.js";
 import { dependencyTree, pickItem } from "../src/ferris/plan.js";
@@ -1052,11 +1053,11 @@ test("download: a task's attachments listed and saved; published files; no token
   let r = await s.run(["download", "T-1"]);
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /1\s+sow\.pdf\s+file · SOW/);
-  assert.match(r.stdout, /2\s+tax-codes\.xlsx\s+draft · Tax code map/);
+  assert.match(r.stdout, /2\s+tax-codes\.xlsx\s+draft · Tax code map · v3 saved after v2 was approved by Sam/);
   assert.match(r.stdout, /ferris download T-1 <number>/);
   const task = await s.json(["task", "T-1", "--json"]);
   assert.equal(task.attachments.length, 3);
-  assert.match((await s.run(["task", "T-1"])).stdout, /Attachments[\s\S]*tax-codes\.xlsx/);
+  assert.match((await s.run(["task", "T-1"])).stdout, /Attachments[\s\S]*tax-codes\.xlsx\s+draft · Tax code map · v3 saved after v2 was approved by Sam/);
 
   // by number and by name, into --out; the file link gets no Ferris token
   const out = path.join(s.ws, "files");
@@ -2014,4 +2015,18 @@ test("link --project: two projects with the same name are listed, not guessed; t
   r = await s.run(["link", "--project", "9f3c2a1b"]);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(JSON.parse(fs.readFileSync(path.join(s.ws, ".ferris", "link.json"), "utf8")).project_id, "9f3c2a1b-7d4e-4c2a-9b1e-5a6f7c8d9e0f");
+});
+
+test("draftReview: who approved a draft, and whether it was saved again since", () => {
+  const names = new Map([["a-sam", "Sam"]]);
+  const draft = (extra) => ({ type: "draft_artifact", ...extra });
+  const approved = (version, by = "a-sam") => ({ version, by_actor_id: by, at: "2026-11-06T09:00:00Z" });
+  assert.equal(draftReview(draft({ version: 2, approval: approved(2) }), names), " · approved by Sam");
+  assert.equal(draftReview(draft({ version: 3, approval: approved(2) }), names), " · v3 saved after v2 was approved by Sam");
+  assert.equal(draftReview(draft({ version: 2, approval: approved(2, "a-gone") }), names), " · approved");
+  // no approval: never approved, or the task was closed with Approve and close, which records none
+  assert.equal(draftReview(draft({ version: 2, approval: null }), names), "");
+  // an older server sends neither field
+  assert.equal(draftReview(draft({}), names), "");
+  assert.equal(draftReview({ type: "input_file", version: 1, approval: approved(1) }, names), "");
 });

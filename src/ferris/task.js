@@ -142,7 +142,7 @@ function printTask(t, comments, knowledge, attachments, names = new Map()) {
   if (attachments.length) {
     line("");
     line(`  ${ui.bold("Attachments")}`);
-    printAttachments(attachments, `T-${t.task_number ?? "?"}`);
+    printAttachments(attachments, `T-${t.task_number ?? "?"}`, names);
   }
   if (comments.length) {
     line("");

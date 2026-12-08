@@ -183,7 +183,7 @@ What to run for what the user wants. `ferris <command> --help` gives every flag.
 | what a task waits on, or what changed on it | `ferris task T-<n> --blockers`, `ferris task T-<n> --history [--since DATE]` |
 | tasks Ferris planned that nobody committed to | `ferris tasks --planned`; `ferris task T-<n> --commit` commits one as the user, on their word |
 | attach a file to a task | `ferris attach T-<n> FILE [--label TEXT]` (up to 50 MB; read the task first) |
-| a task's files (reference files, drafts, published files) | `ferris task T-<n>` lists them as Attachments; `ferris download T-<n> <number>` saves one in the current folder (`--all` for every one, `--out DIR` elsewhere). A draft comes as its latest saved version. |
+| a task's files (reference files, drafts, published files) | `ferris task T-<n>` lists them as Attachments; `ferris download T-<n> <number>` saves one in the current folder (`--all` for every one, `--out DIR` elsewhere). A draft comes as its latest saved version; when someone approved it in Flow, its line says who, and when it was saved again since. |
 | the project's published files (deliverables and other generated documents) | `ferris download artifact` lists them; `ferris download artifact <number>` saves one |
 
 ### The plan
