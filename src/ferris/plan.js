@@ -449,7 +449,7 @@ export async function runMilestone(args) {
   if (!positionals.length) {
     if (Object.keys(change).length || values.cancel) throw new CliError("which milestone? Pass its name or number (ferris milestone lists them)");
     const upcoming = items.find((m) => m.status !== "met" && m.status !== "missed");
-    const next = [upcoming ? step(cmd("milestone", arg(nameOf(upcoming))), "what is left for the next one") : null, step(cmd("forecast"), "the odds of making each date")];
+    const next = [upcoming ? step(cmd("milestone", arg(nameOf(upcoming))), "what is left for the next one") : null];
     if (values.json) return printJson({ project, milestones: items.map((m, i) => ({ ...m, number: i + 1 })) }, next);
     line("");
     if (!items.length) info(`${project.name} has no milestones yet`);
@@ -470,7 +470,7 @@ export async function runMilestone(args) {
     const when = left === null ? null : left > 0 ? `${left} day${left === 1 ? "" : "s"} left` : left === 0 ? "today" : `${-left} day${left === -1 ? "" : "s"} past`;
     if (values.json) {
       const works = await deliverableWork(api, project.id, mine);
-      return printJson({ milestone: m, days_left: left, deliverables: works }, [...workNext(works), step(cmd("forecast"), "the odds of making the date")]);
+      return printJson({ milestone: m, days_left: left, deliverables: works }, workNext(works));
     }
     line("");
     line(`  ${ui.bold(nameOf(m))}`);
@@ -482,7 +482,7 @@ export async function runMilestone(args) {
       line(`  ${m.progress_note}`);
     }
     const works = await printLeft(api, project, mine, "No deliverables are on this milestone");
-    printNext([...workNext(works), step(cmd("forecast"), "the odds of making the date")]);
+    printNext(workNext(works));
     return 0;
   }
   const r = await rest(api, `/projects/${project.id}/milestones/${m.id}`, { method: "PATCH", body: change });

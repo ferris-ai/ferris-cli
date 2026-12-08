@@ -233,7 +233,6 @@ ferris task T-12 --unsend   # take it back off Jordan's portal, without telling 
 ferris task T-12 --ask "And the 2025 memo?"   # once Jordan answered: a follow-up that goes out right away
 ferris changes --since monday   # what changed in the plan: item, field, old → new, who and when
 ferris research "tax codes" --org   # the project, its software banks and the organization, grouped by source
-ferris forecast --what-if "T-12 lands a week late"   # finish dates and odds, before and after; the plan is not changed
 ferris project goal "Tax every product, posted to the ERP"   # no text: show it
 ferris project new "Phase Two" --client Meridian   # a draft project, linked here and opened in the app for its kickoff
 ferris download artifact  # the project's published files; ferris download artifact 1 saves one
@@ -247,7 +246,7 @@ ferris api /projects      # call the API as you; ferris token prints a bearer to
 ferris logout
 ```
 
-The project commands (`tasks`, `task`, `plan`, `deliverable`, `milestone`, `requirement`, `deps`, `changes`, `research`, `forecast`, `people` and the writes) take `--json`, which prints one object with ids and the T-numbers and names people use, plus `next`: the commands that make sense from that result (`[{command, why}]`). The text output ends with the same as `Next:` lines.
+The project commands (`tasks`, `task`, `plan`, `deliverable`, `milestone`, `requirement`, `deps`, `changes`, `research`, `people` and the writes) take `--json`, which prints one object with ids and the T-numbers and names people use, plus `next`: the commands that make sense from that result (`[{command, why}]`). The text output ends with the same as `Next:` lines.
 
 `ferris login` uses Ferris's own OAuth server (the one the Ferris MCP server uses) with PKCE and a one-time `127.0.0.1` callback, and keeps the sign-in in the macOS Keychain (Linux: `secret-tool`; otherwise `~/.config/ferris/credentials.json`, owner-only; `FERRIS_CREDENTIAL_STORE=file` picks the file). On a terminal, the setup after sign-in offers to add the `ferris` skill for your agents; `ferris install skill ferris` adds it any time. The CLI only uses Ferris's public surface (`/ferris/v1` and `/ferris/mcp`), never the web app's routes or the database.
 

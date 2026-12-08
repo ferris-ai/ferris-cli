@@ -27,7 +27,6 @@ const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..
 const FRESH_MS = 10 * 60 * 1000; // background refresh at most every 10 minutes
 const LISTEN_MS = 3 * 60 * 1000; // while the user is writing messages: what changed in Ferris, every 3 minutes
 const TASKS_MS = 10 * 60 * 1000; // the project's task list (numbers, titles, statuses) at most every 10 minutes
-const NEXT_MS = 30 * 60 * 1000; // what to do next: read again when the plan or the user's updates changed, else every 30 minutes
 const PLAN_KEEP_MS = 2 * 24 * 3600e3; // plan changes by others are kept two days for the news, like the updates
 const KNOWLEDGE_BUDGET_MS = 1500; // how long a message may wait for the project knowledge of the tasks it names
 const today = () => new Date().toLocaleDateString("en-CA");
@@ -107,8 +106,6 @@ export function decide({ local, ferris, link, signed, raised = {} }) {
   // a candidate counts as raised when every part of it was raised today (a new waiting item makes it new again)
   const q = cands.find((c) => !c.keys.every((k) => raised[k]));
   const facts = cands.filter((c) => c !== q).map((c) => c.fact);
-  // project context: quiet facts the agent can use when asked
-  if (link?.project_id && ferris?.next?.length) facts.push(`Your next steps in ${link.project_name}: ${ferris.next.map((n) => `T-${n.task_number ?? "?"} ${n.title}${n.reason ? ` (${n.reason})` : ""}`).join("; ")}.`);
   if (link) facts.unshift(`This workspace is linked to Ferris: ${link.project_name ? `${link.project_name} (${link.organization_name})` : `${link.organization_name} (whole organization)`}.`);
   return { question: q ?? null, facts };
 }
@@ -209,7 +206,7 @@ async function planChangesSince(api, projectId, since, names) {
 
 /** The Ferris half: fetch, compare and cache. Never throws. */
 export async function remoteFindings(link, api) {
-  const out = { fetched_at: new Date().toISOString(), link_key: `${link.organization_id}:${link.project_id ?? ""}`, updates: [], next: [], plan_changes: [], disagreements: [], unsynced: [], brief: {}, failed: [] };
+  const out = { fetched_at: new Date().toISOString(), link_key: `${link.organization_id}:${link.project_id ?? ""}`, updates: [], plan_changes: [], disagreements: [], unsynced: [], brief: {}, failed: [] };
   const cached = readCache("ferris");
   const before = cached?.link_key === out.link_key ? cached : null;
   const tasks = [];
@@ -233,40 +230,15 @@ export async function remoteFindings(link, api) {
           out.failed.push("plan_changes");
           out.plan_at = before?.plan_at; // read from the same point next time
           out.plan_changes = kept;
-          return { planMoved: true };
+          return;
         }
         out.plan_at = out.fetched_at;
-        // the rows read this time, by key: the next read counts only rows not among them as a move
-        out.plan_seen = fetched.map(planKey).slice(0, 250);
-        const seenBefore = new Set(Array.isArray(before?.plan_seen) ? before.plan_seen : []);
         // what others changed, for the news; the user's own edits are not news to them (unknown without the people list)
         const seen = new Set();
         out.plan_changes = [...(you ? fetched.filter((c) => c.actor_id !== you) : []), ...kept]
           .filter((c) => Date.now() - Date.parse(c.created_at) < PLAN_KEEP_MS && !seen.has(planKey(c)) && seen.add(planKey(c)))
           .slice(0, 50);
-        return { planMoved: fetched.some((c) => !seenBefore.has(planKey(c))) };
-      })().then(async ({ planMoved }) => {
-        // what to do next is ranked on the server over the whole board: read it again only when something moved
-        await updatesP;
-        const key = (u) => `${u.type}:${u.task_id}:${u.date ?? ""}`;
-        const heardBefore = new Set((before?.updates ?? []).map(key));
-        const updatesMoved = out.failed.includes("updates") || out.updates.some((u) => !heardBefore.has(key(u)));
-        // a task written or a card answered here since the list was read (a marker a running refresh can't undo)
-        const stale = readCache("next_stale")?.at;
-        const old = before?.next_at && (Date.now() - Date.parse(before.next_at) >= NEXT_MS || (stale && Date.parse(stale) >= Date.parse(before.next_at)));
-        if (before?.next_at && !planMoved && !updatesMoved && !old) {
-          out.next = before.next ?? [];
-          out.next_at = before.next_at;
-          return;
-        }
-        try {
-          const na = await rest(api, `/projects/${link.project_id}/next-actions`);
-          out.next = [...(na?.focus ?? []), ...(na?.continue ?? [])].slice(0, 3).map((n) => ({ task_id: n.task_id, task_number: n.task_number, title: n.title, reason: n.reason }));
-          out.next_at = out.fetched_at;
-        } catch {
-          out.failed.push("next");
-        }
-      }).catch(() => out.failed.push("next")),
+      })().catch(() => out.failed.push("plan_changes")),
     );
     tasks.push(refreshTasks(api, link, actorsP).catch(() => {}));
   }
@@ -340,7 +312,7 @@ export async function runCheck(args) {
       const before = readCache("ferris");
       const now = await remoteFindings(link, api);
       // Ferris down for a moment, or the sign-in gone: keep what the last good refresh found, and try again soon
-      if (now.failed.includes("updates") && (now.failed.includes("next") || !link.project_id)) return 0;
+      if (now.failed.includes("updates") && (now.failed.includes("plan_changes") || !link.project_id)) return 0;
       // a part that failed keeps its last good value; with none for this link yet, the next message tries again
       if (now.failed.includes("updates") && before?.link_key !== now.link_key) return 0;
       if (before?.link_key === now.link_key) {
@@ -366,8 +338,6 @@ export async function runCheck(args) {
         // what was raised here is not repeated as news; the rest reaches the next message
         markHeard(fresh.updates.filter((u) => WAITING.has(u.type)));
         emit(fmt, { lines: render(d) });
-      } else if (fresh.next.length && !(usableBefore && before.next?.length)) {
-        emit(fmt, { lines: render({ question: null, facts: d.facts }) });
       }
       return 0;
     }

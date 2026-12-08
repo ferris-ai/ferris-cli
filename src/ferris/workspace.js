@@ -49,14 +49,6 @@ export function readCache(name) {
   return home ? readJson(path.join(cacheDir(home), `${name}.json`)) : null;
 }
 
-/**
- * After a write to a task or a Flow card here, the next background refresh reads what to do next again. The time
- * goes in its own file, which only this writes, so a refresh already running can't undo it.
- */
-export function forgetNextSteps() {
-  writeCache("next_stale", { at: new Date().toISOString() });
-}
-
 /** Best-effort: the cache only saves requests, so a folder that can't be written (read-only, disk full) is skipped. */
 export function writeCache(name, obj) {
   const home = findStateHome();

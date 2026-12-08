@@ -6,7 +6,7 @@ import { runUpload } from "./ferris/upload.js";
 import { runChanges } from "./ferris/history.js";
 import { runContact, runInvite, runPeopleAdd } from "./ferris/people.js";
 import { runProject } from "./ferris/project.js";
-import { runForecast, runResearch } from "./ferris/research.js";
+import { runResearch } from "./ferris/research.js";
 import { runDeliverable, runDeps, runMilestone, runPlan, runRequirement } from "./ferris/plan.js";
 import { runDownload } from "./ferris/download.js";
 import { LOGIN_HELP, runLogin, runLogout, runWhoami } from "./login.js";
@@ -61,7 +61,6 @@ Ferris account (optional; everything above works without one)
   ferris deliverable|milestone NAME --cancel       cancel a plan item (--yes off a terminal)
   ferris deps [--requirement R] [--open]           goal → requirements → deliverables → tasks, like Dependencies
   ferris changes [--since 7d] [--kind K]           what changed in the plan, who changed it, old → new
-  ferris forecast [--what-if "..."]                finish dates and on-time odds; a what-if changes nothing
   ferris project goal ["text"] · project new NAME  the project's goal · a new draft project linked here
   ferris people [add NAME|EMAIL]                   who is on the project; add an organization member to it
   ferris invite <EMAIL> [--role R]                 invite someone to the organization
@@ -229,8 +228,6 @@ export async function main(argv) {
       return runChanges(rest);
     case "research":
       return runResearch(rest);
-    case "forecast":
-      return runForecast(rest);
     case "project":
       return runProject(rest);
     case "invite":

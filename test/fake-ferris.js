@@ -53,7 +53,6 @@ export function sampleData() {
       { type: "client_question", date: "2026-11-11", project_id: "p-vertex", project_name: "Vertex Rollout", task_id: "t3", task_number: 3, title: "Confirm go-live date", reason: "Meridian asked for the date", url: "https://app.example/t3" },
       { type: "assigned", date: "2026-11-10", project_id: "p-other", project_name: "Harbor Reporting", task_id: "o1", task_number: 7, title: "Board pack draft", reason: "assigned to you" },
     ],
-    nextActions: { "p-vertex": { focus: [{ task_id: "t1", task_number: 1, title: "Map the tax codes", reason: "unblocks 3 tasks" }], continue: [] } },
     brief: null, // set to an object (and briefPrepSteps) to offer the brief routes
     briefPrepSteps: 0,
     you: { "p-vertex": "a-dana", "p-other": "a-dana2" },
@@ -95,8 +94,6 @@ export function sampleData() {
     bankResults: { "vertex-docs": [{ text: "Tax codes map to product classes in the Vertex O Series.", title: "Vertex docs: Tax codes" }] },
     orgKnowledge: [{ text: "Our tax practice maps codes per product family.", title: "Practice handbook" }],
     orgContextDenied: false,
-    forecast: null, // set to the forecast object the route returns
-    whatIf: null,
     orgMembers: { "org-1": [{ user_id: "user-1", name: "Dana Dev", email: "dev@example.test", role: "owner" }, { user_id: "user-2", name: "Riley Park", email: "riley@example.test", role: "member" }] },
     accounts: { "org-1": [{ id: "acc-1", name: "Meridian" }] },
     accountContacts: { "acc-1": [{ id: "ac-1", first_name: "Jordan", last_name: "Lee", email: "jordan@meridian.example" }] },
@@ -189,7 +186,7 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
       const reply = (result) => json(200, { jsonrpc: "2.0", id: msg.id, result }, msg.method === "initialize" ? { "mcp-session-id": "sess-1" } : {});
       if (msg.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "ferris-customer-tools" } });
       if (msg.method !== "initialize" && req.headers["mcp-session-id"] !== "sess-1") return json(400, { jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "no session" } });
-      if (msg.method === "tools/list") return reply({ tools: [{ name: "list_my_recent_updates" }, { name: "get_next_actions" }] });
+      if (msg.method === "tools/list") return reply({ tools: [{ name: "list_my_recent_updates" }] });
       if (msg.method === "tools/call") {
         const { name, arguments: a = {} } = msg.params;
         const text = (o) => reply({ content: [{ type: "text", text: JSON.stringify(o) }] });
@@ -220,10 +217,6 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
           const all = data.artifacts[a.project_id] ?? [];
           const arts = a.format ? all.filter((x) => x.filename.endsWith(`.${a.format}`)) : all;
           return text({ artifacts: arts, count: arts.length, has_more: false });
-        }
-        if (name === "get_next_actions") {
-          if (!a.actor_id) return reply({ content: [{ type: "text", text: '{"error": "Pass actor_id: the session has no actor"}' }], isError: true });
-          return text(data.nextActions[a.project_id] ?? { focus: [], continue: [] });
         }
         return reply({ content: [{ type: "text", text: "unknown tool" }], isError: true });
       }
@@ -304,13 +297,6 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
       if (data.orgContextDenied) return json(403, { detail: "Organization members only" });
       return json(200, { results: data.orgKnowledge, result_count: data.orgKnowledge.length, organization_id: m[1] });
     }
-    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/forecast$/))) {
-      return data.forecast ? json(200, data.forecast) : json(404, { detail: "This project has no forecast and no tasks yet." });
-    }
-    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/forecast\/what-if$/)) && req.method === "POST") {
-      st.whatIfs = [...(st.whatIfs ?? []), JSON.parse(body)];
-      return json(200, data.whatIf ?? {});
-    }
     if ((m = u.pathname.match(/^\/ferris\/v1\/organizations\/([^/]+)\/invitations$/)) && req.method === "POST") {
       const b = JSON.parse(body);
       st.invites = [...(st.invites ?? []), { org: m[1], ...b }];
@@ -368,13 +354,10 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
       return json(200, { actors, count: actors.length });
     }
     if (u.pathname === "/ferris/v1/me/recent-updates") {
+      if (data.updatesDown) return json(500, { detail: "updates unavailable" });
       const pid = u.searchParams.get("project_id");
       const ups = data.updates.filter((x) => !pid || x.project_id === pid);
       return json(200, { since: "2026-11-09", updates: ups, count: ups.length, has_more: false });
-    }
-    if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)\/next-actions$/))) {
-      st.nextActionReads = (st.nextActionReads ?? 0) + 1;
-      return json(200, data.nextActions[m[1]] ?? { focus: [], continue: [] });
     }
     if ((m = u.pathname.match(/^\/ferris\/v1\/projects\/([^/]+)$/)) && req.method === "GET") {
       const p = data.projects.find((x) => x.id === m[1]);

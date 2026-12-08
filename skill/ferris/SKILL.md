@@ -1,6 +1,6 @@
 ---
 name: ferris
-description: Work with the user's Ferris account from the ferris CLI - the daily brief, Flow (the cards waiting on them, one at a time), their tasks and updates, the project's plan (what is left on a milestone or requirement, what changed, the forecast and what-ifs), research across the project's and software knowledge, the people on a project, the workspace's link to a Ferris project, syncing a local project-state project to Ferris, and the [ferris] lines a session starts with. Use when a session-start line starts with [ferris], when the user is new to the ferris CLI or asks what it can do, when they ask for their Ferris brief, to go through their Flow, what is next or waiting on them in Ferris, their Ferris tasks, the plan, a forecast or what-if, research in Ferris, to link this folder to a Ferris project, to sync a local project to Ferris, or how to call the Ferris API from code.
+description: Work with the user's Ferris account from the ferris CLI - the daily brief, Flow (the cards waiting on them, one at a time), their tasks and updates, the project's plan (what is left on a milestone or requirement, what changed), research across the project's and software knowledge, the people on a project, the workspace's link to a Ferris project, syncing a local project-state project to Ferris, and the [ferris] lines a session starts with. Use when a session-start line starts with [ferris], when the user is new to the ferris CLI or asks what it can do, when they ask for their Ferris brief, to go through their Flow, what is next or waiting on them in Ferris, their Ferris tasks, the plan, a forecast or what-if, research in Ferris, to link this folder to a Ferris project, to sync a local project to Ferris, or how to call the Ferris API from code.
 ---
 
 # Ferris (signed in)
@@ -10,7 +10,7 @@ reaches what they can see in Ferris. This skill covers what the CLI does. For th
 deliverables, documents, search), use the `ferris-project-tools` skill from the Ferris plugin when it is installed.
 
 This skill teaches the CLI: what to run and how. For what Ferris's own ideas mean (deliverables, requirements and
-milestones, the one Responsible, planned and committed tasks, Flow, the brief, the forecast, the client portal, the
+milestones, the one Responsible, planned and committed tasks, Flow, the brief, the client portal, the
 kickoff), don't explain from here or from memory: search the Ferris guide, which every project has, and answer from it
 in a few lines: `ferris research "<question>" --bank ferris-documentation`.
 
@@ -59,12 +59,12 @@ work; when you tell the user what is happening, what is next or what to do, say 
   item, stay). "Ask Sam to finish the Billing review" rather than "nudge Sam on
   T-47".
 - **Leave out the mechanics.** What you ran or posted in Ferris ("my comment is already on T-47", "it's in review") is
-  only worth saying when it is the news. Forecast numbers back up a point; give the point first ("the launch date is
+  only worth saying when it is the news. Dates and counts back up a point; give the point first ("the launch date is
   safe: Dana's confirmation is quick and on time").
 - **Offer actions as outcomes.** "Ask Dana to sign off the settings today (T-2)", not "Send T-2". When you offer what
   you can do, say what it achieves, then the command it needs if the user wants to know.
 
-This holds for the brief, Flow cards, `ferris plan`, `ferris forecast` and every summary.
+This holds for the brief, Flow cards, `ferris plan`, `ferris milestone` and every summary.
 
 ### Link the work to the app
 
@@ -91,7 +91,7 @@ Many users know Ferris from the web app and not the CLI. Help them use it well w
 - **Leave offering the brief and Flow to the session start.** A `[ferris]` line offers today's brief once a day, and
   raises what waits on the user; don't offer them again on your own. Run them when the user asks.
 - **Answer in their words, run the command yourself.** They ask "what's waiting on me?", you run `ferris flow --list`
-  and present it in project terms. You may name the command you ran in a few words ("from `ferris forecast`") so they
+  and present it in project terms. You may name the command you ran in a few words ("from `ferris milestone`") so they
   learn it, but don't teach flags unless they ask.
 - **Suggest the next step from the result.** Every project command ends with `Next:` lines (`next` in `--json`), built
   from what it found. Offer the one that fits what the user is doing, in a sentence, not the whole list.
@@ -106,7 +106,7 @@ What a delivery lead usually needs, and how to cover it:
 |---|---|
 | A meeting or session record, notes or a client file arrives | On their word, `ferris upload FILE`. When the folder sends documents on its own and the file is in a local project's source folder, nothing to do: it goes up by itself. Ferris's project agent reads it in the background. Later, show what it did: `ferris changes --since <today's date>`, `ferris tasks`, and `ferris deliverable NAME` for the progress note. Drafts it made (a recap email, a guide) are task attachments: `ferris download T-<n> --all` saves them here to review. Nothing goes to the client until the user sends it |
 | The client tells them something (picked a time, approved, sent a file) | `ferris task T-<n>`, then on their word `ferris comment T-<n> "<what the client said>"` in the user's words. Ferris's agent picks it up and updates what the task waits on; read the task again later rather than polling |
-| "Are we on track?", "will we make go-live?" | `ferris forecast` and `ferris deps --open`. Say what is late and why, which dates are rough guesses (a deliverable with no tasks yet), and any requirement that no deliverable meets. A what-if (`--what-if "..."`) answers "what if X slips" without changing anything. When your app can show a picture, draw the map from `ferris deps --open --json` ([references/visuals.md](references/visuals.md)) and keep the text to the gaps |
+| "Are we on track?", "will we make go-live?" | `ferris milestone` (the dates), `ferris milestone NAME` (what is left on the next one) and `ferris deps --open`. Say which milestones were missed or have a date that passed, which deliverables are blocked or late and why, and any requirement that no deliverable meets. Ferris does not forecast dates or run what-ifs now: for "what if X slips", say so, then name the milestones and work it touches, with no new dates. When your app can show a picture, draw the map from `ferris deps --open --json` ([references/visuals.md](references/visuals.md)) and keep the text to the gaps |
 | "What do I need to do?" | `ferris flow --list` (one card at a time; see [references/flow.md](references/flow.md)). Outside Flow: `ferris tasks --mine` |
 | "What happened this week?" | `ferris changes --since monday` (the plan: who changed what, old → new) and `ferris updates` (their tasks: mentions, comments, assignments) |
 | Before a client call | `ferris deliverable NAME` or `ferris milestone NAME` (what is left, who holds it, what it waits on), `ferris task T-<n> --requests` (what the client was asked and answered) and `ferris research "<topic>"` for what the project knows |
@@ -133,7 +133,7 @@ A session can start with lines that begin with `[ferris]`. The CLI's check alrea
   Ferris disagreeing, new documents to process, or "want today's brief?"). Raise it once, briefly, at the start of your
   first reply, after answering what the user actually asked. If they decline or ignore it, drop it; the check will not
   ask again today.
-- The "For reference" line holds facts (the linked project, next steps, other findings). Use them when the user asks
+- The "For reference" line holds facts (the linked project, other findings). Use them when the user asks
   about the project or what to do next; do not recite them unprompted.
 - A `[ferris]` line can also arrive a little later in the session, with a user message. Treat it the same way.
 
@@ -194,7 +194,7 @@ What to run for what the user wants. `ferris <command> --help` gives every flag.
 | how the plan hangs together | `ferris deps [--requirement R] [--open]`: each requirement, the deliverables that meet it (status, due date, milestones) and how many of their tasks are done; `--json` for the tree. Use it before saying what a requirement still needs. The tree is long as text: when your app can show a picture, draw it as a map ([references/visuals.md](references/visuals.md)) and say in text only what is unmet or late |
 | what is left on a milestone or requirement (its date, who holds what, what is blocked) | `ferris milestone NAME` / `ferris requirement NAME`: each deliverable with tasks done, open tasks with owners, what blocked tasks wait on, and a People line. `ferris deliverable NAME` shows the same for one deliverable plus the deliverables it waits on and blocks |
 | what changed in the plan | `ferris changes [--since monday|7d|DATE] [--kind milestones,...]`: item, field, old → new, who and when. Task changes: `ferris updates` (theirs) or `ferris task T-<n> --history` |
-| will we make the date; what if something slips | `ferris forecast` (finish dates, on-time odds per deliverable, what moves the date most); `ferris forecast --what-if "Sam is away next week"` shows before and after. A what-if changes nothing in the plan |
+| will we make the date; what if something slips | `ferris milestone NAME` (its date, what is left, what is blocked) and `ferris deps --open`. Ferris does not forecast dates or run what-ifs now: answer from the milestones and the work that leads to them |
 | update the plan | `ferris deliverable NAME --status S --due DATE`, `ferris milestone NAME --status met|missed --date DATE`, `ferris requirement NAME --done [--date DATE]`. Creating plan items is done in the app |
 | cancel a plan item (only on the user's word) | `ferris deliverable NAME --cancel --yes` or `ferris milestone NAME --cancel --yes`, after showing what will be cancelled; a requirement: `ferris requirement NAME --status withdrawn` |
 | the project's goal | `ferris project goal` shows it; `ferris project goal "<text>"` replaces it, on the user's word |
@@ -243,7 +243,7 @@ What to run for what the user wants. `ferris <command> --help` gives every flag.
 | connect their agents to Ferris's MCP server | `ferris connect` |
 | call Ferris from code | `ferris api /projects` (REST as the user) or `ferris api --tool NAME --args JSON`. The REST reference is `<api>/ferris/v1/openapi.json`. In a script the user writes, `$(ferris token)` gives a bearer token; never run `ferris token` on its own, since the token would land in this conversation |
 
-Add `--json` when you need to read the result yourself: `tasks`, `task`, `plan`, `deliverable`, `milestone`, `requirement`, `deps`, `changes`, `research`, `forecast`, `people`, `brief`, `updates`, `status`. The project commands' JSON holds ids together with T-numbers and names, and a `next` array of `{command, why}` built from the result (their text output ends with the same as `Next:` lines). Use `next` to choose the follow-up read; a write in it still needs the user's yes.
+Add `--json` when you need to read the result yourself: `tasks`, `task`, `plan`, `deliverable`, `milestone`, `requirement`, `deps`, `changes`, `research`, `people`, `brief`, `updates`, `status`. The project commands' JSON holds ids together with T-numbers and names, and a `next` array of `{command, why}` built from the result (their text output ends with the same as `Next:` lines). Use `next` to choose the follow-up read; a write in it still needs the user's yes.
 
 ## Comparing local state with Ferris
 

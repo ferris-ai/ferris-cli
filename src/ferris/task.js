@@ -7,7 +7,7 @@ import { closePrompts, confirm, info, interactive, line, ok, ui } from "../ui.js
 import { listOf, rest } from "./client.js";
 import { match, needSignIn } from "./commands.js";
 import { printKnowledge, readTaskContext, requireContext, searchKnowledge, markContextRead } from "./knowledge.js";
-import { forgetNextSteps, myActor, orgProjects, readCache, readLink, writeCache } from "./workspace.js";
+import { myActor, orgProjects, readCache, readLink, writeCache } from "./workspace.js";
 import { printAttachments, taskAttachments } from "./download.js";
 import { numberedDeliverables, pickItem, planList } from "./plan.js";
 import { printBlockers, printTaskHistory, sinceArg } from "./history.js";
@@ -249,9 +249,9 @@ function requestBody(values) {
 
 const writeRequest = (api, project, id, body) => rest(api, `/projects/${project.id}/tasks/${id}/request`, { method: "PUT", body });
 const sendRequest = (api, project, id) =>
-  rest(api, `/projects/${project.id}/tasks/${id}/request/send`, { method: "POST" }).then((r) => (forgetNextSteps(), r));
+  rest(api, `/projects/${project.id}/tasks/${id}/request/send`, { method: "POST" });
 const unsendRequest = (api, project, id) =>
-  rest(api, `/projects/${project.id}/tasks/${id}/request/unsend`, { method: "POST" }).then((r) => (forgetNextSteps(), r));
+  rest(api, `/projects/${project.id}/tasks/${id}/request/unsend`, { method: "POST" });
 
 /** The client contact a task is with, by name, for "Send T-5 to Priya Shah?". */
 async function clientOf(api, project, task) {
@@ -354,7 +354,6 @@ async function createTask(api, project, title, values) {
   }
   if (values.send && !(await confirmSend(`Create "${body.title}" and send it to ${who}? It goes live on their portal`, values))) return declined(values, "Not created.");
   const t = one(await rest(api, `/projects/${project.id}/tasks`, { method: "POST", body }));
-  forgetNextSteps();
   if (t?.id) markContextRead(project.id, t.id); // you wrote it: no need to read it before the next change
   const ref = `T-${t?.task_number ?? "?"}`;
   let saved = null;
@@ -462,7 +461,6 @@ export async function runTask(args) {
       if (!(await confirmSend(question, values))) return declined(values, followUp ? "No follow-up sent." : "Not sent.");
     }
     const t = editing ? one(await rest(api, base, { method: "PATCH", body })) : null;
-    if (editing) forgetNextSteps();
     const saved = request ? await writeRequest(api, project, id, request) : null;
     let sentNow = null;
     if (values.send) {
@@ -654,7 +652,6 @@ async function commitTask(api, project, id, ref, values) {
     return 0;
   }
   const t = one(await rest(api, `/projects/${project.id}/tasks/${id}/commit`, { method: "POST" }));
-  forgetNextSteps();
   if (values.json) return printJson(t ?? {}, next);
   ok(`${ref} committed, as you ${ui.dim("· it is committed work now, not only planned")}`);
   printNext(next);

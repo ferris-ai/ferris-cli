@@ -471,7 +471,6 @@ test("decide: one question at most, in rank order, never the same one twice a da
     updates: sampleData().updates,
     disagreements: [{ deliverable: "D-1", title: "Taxability matrix", local: "not_started", as_of: "2026-05-10", ferris_title: "Taxability matrix", ferris: "completed" }],
     brief: { supported: true, opened_today: false },
-    next: [{ task_number: 1, title: "Map the tax codes", reason: "unblocks 3 tasks" }],
   };
   const local = { due: [{ ws: "/w/vertex", line: "[project-state] Vertex: 2 new files. Ask the user whether to update it now.", fact: "[project-state] Vertex: 2 new files." }] };
   const d1 = decide({ local, ferris, link, signed: true });
@@ -479,7 +478,6 @@ test("decide: one question at most, in rank order, never the same one twice a da
   assert.match(d1.question.ask, /One thing in Ferris is waiting on the user: a client is waiting on T-3 "Confirm go-live date"/);
   assert.ok(d1.facts.some((x) => /Local state and Ferris differ on D-1/.test(x)));
   assert.ok(d1.facts.some((x) => /Vertex: 2 new files\.$/.test(x)), "lower ranks become plain facts");
-  assert.ok(d1.facts.some((x) => /next steps in Vertex Rollout: T-1 Map the tax codes/.test(x)));
   assert.ok(!d1.facts.some((x) => /Harbor/.test(x)), "the other project's update is not this workspace's");
   const raised = Object.fromEntries(d1.question.keys.map((k) => [k, true]));
   assert.equal(decide({ local, ferris, link, signed: true, raised }).question.rank, 2);
@@ -542,7 +540,6 @@ test("the session-start check: Ferris and local findings ranked into one questio
   assert.match(ctx, /^\[ferris\] One thing in Ferris is waiting on the user: a client is waiting on T-3 "Confirm go-live date"/);
   const cached = s.cache("ferris");
   assert.equal(cached.disagreements[0].deliverable, "D-1");
-  assert.equal(cached.next[0].title, "Map the tax codes");
   assert.equal(cached.brief.supported, false);
 
   // the next session start reads the cache: the client question was raised today, so the disagreement is next;
@@ -550,7 +547,7 @@ test("the session-start check: Ferris and local findings ranked into one questio
   r = await s.run(["check"], { input: hook("s2") });
   let out = JSON.parse(r.stdout).hookSpecificOutput;
   assert.match(out.additionalContext, /^\[ferris\] Local project state and Ferris disagree on D-1 "Taxability matrix": local says not_started/);
-  assert.match(out.additionalContext, /For reference.*linked to Ferris: Vertex Rollout.*2 new files.*next steps in Vertex Rollout/s);
+  assert.match(out.additionalContext, /For reference.*linked to Ferris: Vertex Rollout.*2 new files/s);
   assert.deepEqual(out.watchPaths, [inbox]);
   assert.equal(out.additionalContext.match(/\[ferris\]/g).length, 2, "one question line, one reference line");
 
@@ -889,7 +886,7 @@ test("fewer requests: a known T-number needs no task list, --mine reads people o
   assert.equal(f.st.bankListReads, 2);
 });
 
-test("background refresh: next actions only after a change, plan changes by others in the news, org projects read once", async (t) => {
+test("background refresh: plan changes by others in the news, no next actions read, org projects read once", async (t) => {
   const data = sampleData();
   const { f, s } = await signedInWorkspace(t, data);
   await s.run(["link", "--project", "vertex"]);
@@ -898,12 +895,8 @@ test("background refresh: next actions only after a change, plan changes by othe
   const ctx = (r) => (r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : "");
 
   await refresh();
-  assert.equal(f.st.nextActionReads, 1, "the first refresh reads what to do next");
   const firstSince = f.st.planChangeQueries.find((q) => q.kind === "milestones").since;
   await refresh();
-  assert.equal(f.st.nextActionReads, 1, "nothing changed: the ranked list is kept");
-  const cache = JSON.parse(fs.readFileSync(path.join(s.ws, ".ferris", "cache", "ferris.json"), "utf8"));
-  assert.equal(cache.next[0].task_number, 1, "and still there");
   assert.ok(f.st.planChangeQueries.filter((q) => q.kind === "milestones").at(-1).since > firstSince, "plan changes are read from the last refresh on");
 
   // someone moves a milestone date; the user's own goal edit is not news to them
@@ -913,13 +906,7 @@ test("background refresh: next actions only after a change, plan changes by othe
     project: [{ id: "c2", field_name: "description", old_value: "a", new_value: "b", actor_id: "a-dana", created_at: now }],
   };
   await refresh();
-  assert.equal(f.st.nextActionReads, 2, "a plan change reads it again");
   await refresh();
-  assert.equal(f.st.nextActionReads, 2, "the same changes, seen again in the overlap minute, are not a move");
-  await s.run(["task", "T-1"]);
-  assert.equal((await s.run(["task", "T-1", "--status", "in_progress"])).status, 0);
-  await refresh();
-  assert.equal(f.st.nextActionReads, 3, "a task changed here reads it again");
   await msg("hello"); // hears the session's earlier news
   data.planChanges.workstreams = [{ id: "c3", workstream_id: "w1", field_name: "name", actor_id: "a-sam", created_at: new Date().toISOString() }];
   await refresh();
@@ -928,13 +915,10 @@ test("background refresh: next actions only after a change, plan changes by othe
   assert.doesNotMatch(r, /milestone|goal/, "heard before, or the user's own");
   assert.doesNotMatch(ctx(await msg("and now?")), /New in Ferris/, "heard once");
 
-  // one change kind down: the others still reach the news, and next actions are not read on every refresh
+  // one change kind down: the others still reach the news
   data.planChangesDown = ["requirements"];
   data.planChanges.deliverables = [{ id: "c4", deliverable_id: "e2", field_name: "status", actor_id: "a-sam", created_at: new Date().toISOString() }];
   await refresh();
-  const nextReads = f.st.nextActionReads;
-  await refresh();
-  assert.equal(f.st.nextActionReads, nextReads, "a kind that fails is not a move");
   assert.match(ctx(await msg("next?")), /in the plan, Sam changed 1 deliverable \(status\)/);
   data.planChangesDown = [];
 
@@ -944,6 +928,29 @@ test("background refresh: next actions only after a change, plan changes by othe
   await refresh();
   await refresh();
   assert.equal(f.st.projectListReads, reads + 1);
+  assert.ok(!f.st.calls.some((c) => c.endsWith("/next-actions")), "the forecast is off: what to do next is never read");
+});
+
+test("background refresh: Ferris down keeps the last good findings; one part down keeps its last value", async (t) => {
+  const data = sampleData();
+  const { s } = await signedInWorkspace(t, data);
+  await s.run(["link", "--project", "vertex"]);
+  const refresh = () => s.run(["check", "--remote", "--quiet"]);
+  await refresh();
+  const good = s.cache("ferris");
+  assert.ok(good.updates.length);
+  // updates and every change kind down: nothing is written
+  data.updatesDown = true;
+  data.planChangesDown = ["deliverables", "milestones", "requirements", "workstreams", "project"];
+  assert.equal((await refresh()).status, 0);
+  assert.equal(s.cache("ferris").fetched_at, good.fetched_at);
+  // only the updates down: they keep their last value, marked with when they were read
+  data.planChangesDown = [];
+  await refresh();
+  const now = s.cache("ferris");
+  assert.notEqual(now.fetched_at, good.fetched_at);
+  assert.deepEqual(now.updates, good.updates);
+  assert.equal(now.part_at.updates, good.fetched_at);
 });
 
 test("login installs nothing by itself; the ferris skill is added on request and removed by logout; tips nudge to link", async (t) => {
@@ -966,7 +973,7 @@ test("login installs nothing by itself; the ferris skill is added on request and
   assert.ok(!fs.existsSync(skill));
 });
 
-test("the actor marked is_you, and REST for updates and next actions (no MCP needed)", async (t) => {
+test("the actor marked is_you, and REST for updates (no MCP needed)", async (t) => {
   const data = sampleData();
   // names do not match: only is_you can say which actor is the user
   data.members = { "p-vertex": [{ user_id: "user-1", name: "Someone Else" }], "p-other": [] };
@@ -978,9 +985,8 @@ test("the actor marked is_you, and REST for updates and next actions (no MCP nee
   assert.deepEqual(ups.updates.map((u) => u.task_id), ["t3"]);
   const r = await s.run(["check", "--remote"], { input: JSON.stringify({ session_id: "n1", source: "startup", cwd: s.ws }) });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(s.cache("ferris").next[0].title, "Map the tax codes");
   assert.ok(f.st.calls.includes("GET /ferris/v1/me/recent-updates"));
-  assert.ok(f.st.calls.includes("GET /ferris/v1/projects/p-vertex/next-actions"));
+  assert.ok(!f.st.calls.includes("GET /ferris/v1/projects/p-vertex/next-actions"));
   assert.ok(!f.st.calls.includes("POST /ferris/mcp"), "no MCP session needed");
 });
 
@@ -1279,7 +1285,7 @@ test("in Cursor, the background refresh still fetches and caches Ferris's findin
   assert.equal((await s.run(["check"], env)).stdout, "");
   // ...but the refresh it starts is not a session start: it fetches
   assert.equal((await s.run(["check", "--remote", "--quiet"], env)).status, 0);
-  assert.equal(s.cache("ferris").next[0].title, "Map the tax codes");
+  assert.equal(s.cache("ferris").link_key, "org-1:p-vertex");
 });
 
 test("task references in a message: at the end of a sentence too, not inside other words", () => {
@@ -1446,42 +1452,17 @@ test("research: project, each software bank and the organization, grouped; a ref
   assert.equal(j.next[0].command, 'ferris research "tax codes" --org');
 });
 
-test("forecast: finish dates and odds per deliverable; what-if says nothing changed", async (t) => {
-  const data = sampleData();
-  data.forecast = {
-    as_of: "2026-12-03", stale: false, target_date: "2026-12-15", finish: { p50_date: "2026-12-12", p80_date: "2026-12-19" }, on_time_probability: 0.62,
-    milestones: [
-      { deliverable_id: "e2", title: "Integration design", due_date: "2026-12-10", p50_date: "2026-12-11", p80_date: "2026-12-16", on_time_probability: 0.35, placeholder: false },
-      { deliverable_id: "e9", title: "Cutover", due_date: "2027-01-10", p50_date: "2026-12-20", p80_date: "2026-12-28", on_time_probability: 1, placeholder: true },
-    ],
-    drivers: [{ task_id: "t1", task_number: 1, title: "Map the tax codes", days_saved_at_p80: 3 }, { task_id: "placeholder:e9", task_number: null, title: null, days_saved_at_p80: 1 }],
-  };
-  data.whatIf = {
-    before: { p50_date: "2026-12-12", p80_date: "2026-12-19", on_time_probability: 0.62 },
-    after: { p50_date: "2026-12-18", p80_date: "2026-12-24", on_time_probability: 0.2 },
-    milestones: [{ title: "Integration design", before_p80_date: "2026-12-16", after_p80_date: "2026-12-23", before_on_time_probability: 0.35, after_on_time_probability: 0.1 }],
-  };
-  const { f, s } = await signedInWorkspace(t, data);
+test("no forecast: the command is gone and milestones don't point to it", async (t) => {
+  const { s } = await signedInWorkspace(t);
   await s.run(["link", "--project", "vertex"]);
-  let r = await s.run(["forecast"]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Finish\s+likely Dec 12 · fairly sure Dec 19 · target Dec 15 · 62% on time/);
-  assert.match(r.stdout, /Integration design\n\s+due Dec 10 · likely Dec 11 · fairly sure Dec 16 · 35% on time/);
-  assert.match(r.stdout, /T-1\s+Map the tax codes\s+3 days sooner if it goes to plan/);
-  // a deliverable with no tasks: no odds that only look certain, and named where it moves the date
-  assert.match(r.stdout, /Cutover\n\s+due Jan 10 · likely Dec 20 · fairly sure Dec 28 · no tasks yet, so a rough guess\n/);
-  assert.match(r.stdout, /·\s+Cutover \(no tasks yet\)\s+1 day sooner/);
-  assert.doesNotMatch(r.stdout, /T-\?/);
-  const j = await s.json(["forecast", "--json"]);
-  assert.deepEqual(j.next.map((n) => n.command), ['ferris deliverable "Integration design"', "ferris task T-1", 'ferris forecast --what-if "T-1 lands a week late"']);
-  r = await s.run(["forecast", "--what-if", "T-1 lands a week late"]);
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(f.st.whatIfs, [{ question: "T-1 lands a week late" }]);
-  assert.match(r.stdout, /Before\s+likely Dec 12 · fairly sure Dec 19 · 62% on time\n\s+After\s+likely Dec 18/);
-  assert.match(r.stdout, /Integration design\s+Dec 16 → Dec 23 · 35% → 10% on time/);
-  assert.match(r.stdout, /A simulation: nothing in the plan changed/);
-  data.forecast = null;
-  assert.match((await s.run(["forecast"])).stderr, /forecast failed \(404\)/);
+  const r = await s.run(["forecast"]);
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /unknown command "forecast"/);
+  assert.doesNotMatch((await s.run(["--help"])).stdout, /forecast/);
+  const list = await s.json(["milestone", "--json"]);
+  assert.ok(!list.next.some((n) => /forecast/.test(n.command)));
+  const one = await s.json(["milestone", "Go-live", "--json"]);
+  assert.ok(!one.next.some((n) => /forecast/.test(n.command)));
 });
 
 test("invite, people add, contact add: the right ids and bodies; already there is said, not repeated", async (t) => {

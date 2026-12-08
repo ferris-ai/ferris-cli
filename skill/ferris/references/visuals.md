@@ -4,8 +4,6 @@ When your app can show a chart, diagram, table or small page next to the chat (f
 inline visuals or an artifact), use it to translate what a command returns into something easier to take in than
 terminal text. Pick the form that fits what the user asked, for example:
 
-- `ferris forecast`: the finish range (likely, fairly sure) against the target, each deliverable's range against its
-  due date, and the tasks that move the date most.
 - `ferris deps`: a map of requirements → deliverables → milestones, colored by status, with each deliverable's due
   date and tasks done. Mark a requirement no deliverable meets and a deliverable past its due date; those are what the
   user needs to see.

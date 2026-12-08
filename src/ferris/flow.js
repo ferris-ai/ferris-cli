@@ -8,7 +8,7 @@ import { listOf, rest } from "./client.js";
 import { match, needSignIn } from "./commands.js";
 import { printKnowledge, readTaskContext, requireContext } from "./knowledge.js";
 import { setCurrent, taskId } from "./task.js";
-import { forgetNextSteps, orgProjects, readLink } from "./workspace.js";
+import { orgProjects, readLink } from "./workspace.js";
 import { fmtDate, plainMarkdown, wrap } from "./format.js";
 import { printJson } from "./next.js";
 
@@ -131,10 +131,8 @@ async function pickReason(api, project, b) {
   return { reason_pick: r.key, linked_task_id: await taskId(api, project, ref) };
 }
 
-export async function answerCard(api, projectId, taskId, body) {
-  const r = await rest(api, `/projects/${projectId}/flow/cards/${taskId}/answer`, { method: "POST", body });
-  forgetNextSteps();
-  return r;
+export function answerCard(api, projectId, taskId, body) {
+  return rest(api, `/projects/${projectId}/flow/cards/${taskId}/answer`, { method: "POST", body });
 }
 
 // Flow buttons that start or end the user's own work on a task.
