@@ -184,7 +184,7 @@ ferris itself was not evaluated in either paper.
 | Command | What it does |
 |---|---|
 | `ferris setup [--yes]` | guided first run |
-| `ferris install skill [--agent A]... [--dir P] [--force]` | install or update the skill (default: every agent found); `--force` moves a skill folder ferris did not install aside as `.bak-…` |
+| `ferris install skill [--agent A]... [--dir P] [--force]` | install or update the skill (default: every agent found); `--force` moves a skill folder ferris did not install aside as `.bak-…`. Signed in, the session-start check refreshes copies left from an older version after you upgrade the package |
 | `ferris uninstall skill [--agent A]... [--dir P]` | remove it |
 | `ferris new project-state [name] [options]` | create a workspace (prompts in a terminal; `--help` for flags) |
 | `ferris profiles [list\|show NAME\|new NAME --from general]` | the prompt wording a project's state uses |
@@ -243,6 +243,7 @@ ferris link --local harbor --project "Harbor Reporting"   # a local project with
 ferris link list          # every folder you have linked
 ferris connect            # register the Ferris MCP server with Claude Code, Codex and Cursor
 ferris api /projects      # call the API as you; ferris token prints a bearer token for scripts
+ferris api --tools        # the Ferris MCP tools you can call; ferris api --tool NAME --args JSON calls one
 ferris logout
 ```
 

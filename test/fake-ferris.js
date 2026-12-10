@@ -186,7 +186,7 @@ export async function fakeFerris({ ttl = 3600, deny = false, data = sampleData()
       const reply = (result) => json(200, { jsonrpc: "2.0", id: msg.id, result }, msg.method === "initialize" ? { "mcp-session-id": "sess-1" } : {});
       if (msg.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "ferris-customer-tools" } });
       if (msg.method !== "initialize" && req.headers["mcp-session-id"] !== "sess-1") return json(400, { jsonrpc: "2.0", id: msg.id, error: { code: -32000, message: "no session" } });
-      if (msg.method === "tools/list") return reply({ tools: [{ name: "list_my_recent_updates" }] });
+      if (msg.method === "tools/list") return reply({ tools: [{ name: "list_my_recent_updates", description: "What changed for you. Newest first.", inputSchema: { type: "object", properties: { days: { type: "integer" } } } }, { name: "list_issues", description: "The project's open issues.\nPaged." }] });
       if (msg.method === "tools/call") {
         const { name, arguments: a = {} } = msg.params;
         const text = (o) => reply({ content: [{ type: "text", text: JSON.stringify(o) }] });

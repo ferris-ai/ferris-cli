@@ -68,7 +68,7 @@ Ferris account (optional; everything above works without one)
   ferris updates [--days N]                        what changed for you
   ferris sync [local-project] · link --sync on|off send a local project's documents · send them on their own
   ferris connect [--agent A]...                    connect your agents to the Ferris MCP server
-  ferris api <path> | --tool NAME · ferris token   call Ferris as you (for scripts and code)
+  ferris api <path> | --tool[s] · ferris token     call Ferris as you; --tools lists its MCP tools
   ferris whoami [--json] · ferris logout           who you are signed in as · sign out
 
 For the agent

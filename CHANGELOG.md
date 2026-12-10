@@ -4,6 +4,27 @@ All notable changes to this project are listed here. The format follows [Keep a 
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-10
+
+### Added
+
+- The ferris session-start check keeps the installed skills current: a project-state or ferris skill copy that ferris installed from an older version of the package (user-level, and the project's inside a workspace, for each agent) is refreshed when a session starts, by swapping in a complete new copy, and the agent is told once. Upgrading the CLI now updates what the agents read without `ferris install skill`. Folders ferris didn't make, and copies from a newer version, are left alone.
+- `ferris api --tools [NAME]` lists the Ferris MCP tools your account can call, or shows one tool's description and inputs, so an agent can find a tool before `ferris api --tool`.
+
+### Changed
+
+- The `ferris` skill is rewritten for agents working in Ferris. It reads where a project stands from its plan items (milestones, requirements, deliverables and their progress notes) before its tasks, explains a task by what it serves, and keeps planned work apart from committed work.
+- A new "Working a task to done" section: check what the task waits on, gather its files and what the project knows, put results on the task as attachments, comment only when something real happens, hand it off or finish it with the evidence, then follow it up to its deliverable, milestone and requirement. What the user says about an item goes on that item (with their yes), not only in a comment.
+- The skill finds the critical path for the user ("What matters most right now": the next milestone at risk, what holds it, and the user's move on it, with Flow's order placed on it), explains Ferris's agents (the project manager keeps the project's state; a member's assistant works their tasks) and how to work with them, and adds "Keep Ferris informed": a field for one item, a comment for one task, and an uploaded document or update note for anything that spans items or has a source.
+- The skill opens with how a session runs (orient, pick the next move on the critical path, work it to done, keep Ferris informed, offer the next move), explains the project manager's part in keeping the project's state, and lists the MCP tools that fill gaps no command covers (issues, documents, whole comment threads, Ferris's notetaker).
+- The skill's main file holds how to work; the full command tables, Ferris's agents in detail, local projects, and getting started move to reference files it reads when it needs them (`references/commands.md`, `ferris-agents.md`, `local-projects.md`, `getting-started.md`; the client-task commands join `client-tasks.md`).
+- From a test on a real project: the skill links tasks to the app again (the link rules are back in the main file), gives no task counts in a status answer, keeps "what matters most" to three lines, asks before drafting an update note and writes a change made by hand into the note as done, gives Ferris's Flow recommendation first even when it disagrees, and pages a list tool when it reports `has_more` or returns a full page of `limit` items.
+- The client-tasks reference says how to check where a client's ask stands (`--requests --json`: not on the portal, not sent, waiting, answered, taken back) and what to do in each case before a reminder or recording an answer, and how to write an ask (one ask per round, questions only when you need a specific answer, how to reply). An update note no longer repeats a source document it goes with.
+- "Explaining a task": the skill presents one task in at most four lines, starting with why it matters to the project (the deliverable, milestone or date it moves and what it unblocks), then where it stands, then what the user needs to do with a recommendation. Flow cards follow the same shape.
+- The visuals reference picks a form the app can show (an inline visual, a Mermaid flowchart, or a one-line arrow chain that reads fine in any terminal), says when a picture helps, and adds two views: why a task matters (task → deliverable → milestone → date) and the critical path.
+- After a compaction, the session-start line offers to write what was decided up as an update for Ferris (the skill's "Keep Ferris informed"), in place of a session note.
+- The Flow reference is reorganized: running it with the user, what each kind of card asks, and failures; work cards follow "Working a task to done".
+
 ## [0.2.0] - 2026-12-08
 
 ### Added
@@ -73,6 +94,7 @@ First public release.
 - Reminders: at session start the agent hears when a project has new documents, or that a new project isn't tracked yet. An update records a new document as seen only once it is in the workspace; `ferris watch mark --force FILE` records a file with nothing to track.
 - The HTML report: "Where things stand" (the agent's summary, with links to the facts behind each line), a timeline of how each fact changed, what the latest batch changed with removed and added words marked, a dependency graph by scope, and the current state with filters and search.
 
-[Unreleased]: https://github.com/ferris-ai/ferris-cli/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/ferris-ai/ferris-cli/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/ferris-ai/ferris-cli/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ferris-ai/ferris-cli/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ferris-ai/ferris-cli/releases/tag/v0.1.0

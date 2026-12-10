@@ -823,9 +823,9 @@ test("compaction: the summary keeps the project's decisions, and the session is 
   assert.match(pre.stdout, /linked to the Ferris project Vertex Rollout\. The summary must keep.*not yet been written to Ferris/);
   const after = (sid) => s.run(["check"], { input: JSON.stringify({ session_id: sid, source: "compact", cwd: s.ws }) });
   const ctx = (r) => (r.stdout.trim() ? JSON.parse(r.stdout).hookSpecificOutput.additionalContext : "");
-  assert.match(ctx(await after("c1")), /\[ferris\] This conversation was just compacted\. .*Vertex Rollout.*offer once.*session note.*"Save the session"/);
-  assert.doesNotMatch(ctx(await after("c1")), /session note/, "once a session");
-  assert.match(ctx(await after("c2")), /session note/, "another session gets its own");
+  assert.match(ctx(await after("c1")), /\[ferris\] This conversation was just compacted\. .*Vertex Rollout.*offer once.*update for Ferris.*"Keep Ferris informed"/);
+  assert.doesNotMatch(ctx(await after("c1")), /update for Ferris/, "once a session");
+  assert.match(ctx(await after("c2")), /update for Ferris/, "another session gets its own");
 });
 
 test("a cache folder that can't be written only costs requests: task and research still work", async (t) => {
@@ -2029,4 +2029,86 @@ test("draftReview: who approved a draft, and whether it was saved again since", 
   // an older server sends neither field
   assert.equal(draftReview(draft({}), names), "");
   assert.equal(draftReview({ type: "input_file", version: 1, approval: approved(1) }, names), "");
+});
+
+test("api --tools: the MCP tools by name with their first sentence, one tool's inputs, an unknown name refused", async (t) => {
+  const { s } = await signedInWorkspace(t);
+  await s.run(["link", "--project", "vertex"]);
+  let r = await s.run(["api", "--tools"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /list_issues\s+The project's open issues\.\nlist_my_recent_updates\s+What changed for you\.\n/);
+  r = await s.run(["api", "--tools", "list_my_recent_updates"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /What changed for you\. Newest first\.[\s\S]*Inputs \(--args JSON\):[\s\S]*"days"/);
+  const j = await s.json(["api", "--tools", "--json"]);
+  assert.deepEqual(j.tools.map((x) => x.name), ["list_issues", "list_my_recent_updates"], "sorted, like the text list");
+  const one = await s.json(["api", "--tools", "list_my_recent_updates", "--json"]);
+  assert.equal(one.tool.inputSchema.properties.days.type, "integer");
+  r = await s.run(["api", "--tools", "list_issues"]);
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Inputs \(--args JSON\):\n\{\}/, "a tool with no inputSchema shows empty inputs");
+  r = await s.run(["api", "--tools", "nope"]);
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, /no tool named nope/);
+});
+
+test("session start refreshes skill copies ferris installed from an older version, and nothing else", async (t) => {
+  const { s } = await signedInWorkspace(t);
+  await s.run(["link", "--project", "vertex"]);
+  assert.equal((await s.run(["install", "skill", "ferris"])).status, 0);
+  assert.equal((await s.run(["install", "skill", "--agent", "claude"])).status, 0);
+  const version = JSON.parse(fs.readFileSync(path.join(path.dirname(BIN), "..", "package.json"), "utf8")).version;
+  const skills = path.join(s.env.CLAUDE_CONFIG_DIR, "skills");
+  const marker = (dir) => JSON.parse(fs.readFileSync(path.join(skills, dir, ".ferris.json"), "utf8"));
+  const age = (dir, v) => fs.writeFileSync(path.join(skills, dir, ".ferris.json"), JSON.stringify({ ...marker(dir), version: v }));
+  // an older ferris copy with stale text, a newer project-state copy, and a folder ferris didn't make
+  age("ferris", "0.0.1");
+  fs.writeFileSync(path.join(skills, "ferris", "SKILL.md"), "old text");
+  age("project-state", "99.0.0");
+  fs.mkdirSync(path.join(skills, "theirs"), { recursive: true });
+  fs.writeFileSync(path.join(skills, "theirs", "SKILL.md"), "mine");
+
+  const r = await s.run(["check"], { input: JSON.stringify({ session_id: "s1", source: "startup", cwd: s.ws }) });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(JSON.parse(r.stdout).hookSpecificOutput.additionalContext, new RegExp(`skills were updated to v${version.replace(/\./g, "\\.")} \\(from v0\\.0\\.1\\)`));
+  assert.equal(marker("ferris").version, version);
+  assert.match(fs.readFileSync(path.join(skills, "ferris", "SKILL.md"), "utf8"), /^---\nname: ferris/);
+  assert.equal(marker("project-state").version, "99.0.0", "never refreshed to an older version");
+  assert.equal(fs.readFileSync(path.join(skills, "theirs", "SKILL.md"), "utf8"), "mine");
+
+  // up to date: nothing to say
+  const again = await s.run(["check"], { input: JSON.stringify({ session_id: "s2", source: "startup", cwd: s.ws }) });
+  assert.doesNotMatch(again.stdout, /skills were updated/);
+
+  // project-state, user-level and in this workspace's project: refreshed with the install's text rewrites
+  assert.equal((await s.run(["install", "skill", "--agent", "claude", "--dir", s.ws])).status, 0);
+  const projectSkills = path.join(s.ws, ".claude", "skills");
+  for (const base of [skills, projectSkills]) {
+    const dir = path.join(base, "project-state");
+    fs.writeFileSync(path.join(dir, ".ferris.json"), JSON.stringify({ package: "@ferris-ai/cli", version: "0.0.1" }));
+    fs.appendFileSync(path.join(dir, "SKILL.md"), "\nRun python3 SKILL_DIR/scripts/engine.py status\n");
+  }
+  // four sessions start at once: each folder ends complete and current, with no leftovers beside it
+  await Promise.all(["a", "b", "c", "d"].map((id) => s.run(["check"], { input: JSON.stringify({ session_id: id, source: "startup", cwd: s.ws }) })));
+  for (const base of [skills, projectSkills]) {
+    const dir = path.join(base, "project-state");
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, ".ferris.json"), "utf8")).version, version);
+    const text = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+    assert.doesNotMatch(text, /python3 SKILL_DIR\/scripts\/engine\.py/);
+    assert.ok(fs.existsSync(path.join(dir, "scripts", "engine.py")), "the whole skill, not a partial copy");
+    assert.deepEqual(fs.readdirSync(base).filter((n) => /\.(new|old)-/.test(n)), []);
+    assert.deepEqual(fs.existsSync(path.join(base, ".ferris-staging")) ? fs.readdirSync(path.join(base, ".ferris-staging")) : [], []);
+  }
+
+  // a refresh killed between its two renames: the skill folder is missing and its copy sits in staging; a half-built
+  // copy from another cut-off run is old. The next session start puts the skill back and clears both.
+  const stage = path.join(skills, ".ferris-staging");
+  fs.mkdirSync(stage, { recursive: true });
+  fs.renameSync(path.join(skills, "ferris"), path.join(stage, "old-ferris-1-abc"));
+  fs.cpSync(path.join(skills, "project-state"), path.join(stage, "new-project-state-2-def"), { recursive: true });
+  const past = new Date(Date.now() - 5 * 60_000);
+  fs.utimesSync(path.join(stage, "new-project-state-2-def"), past, past);
+  await s.run(["check"], { input: JSON.stringify({ session_id: "e", source: "startup", cwd: s.ws }) });
+  assert.equal(marker("ferris").version, version, "the missing skill is back");
+  assert.deepEqual(fs.readdirSync(stage), []);
 });

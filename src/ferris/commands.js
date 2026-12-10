@@ -11,7 +11,7 @@ import { accessToken } from "../auth/session.js";
 import { CliError, findStateHome, projectsDir, tilde, workspaceRoot } from "../paths.js";
 import { runAsync } from "../python.js";
 import { choose, confirm, info, line, ok, spin, ui, warn } from "../ui.js";
-import { callTool, listOf, resolveApi, rest } from "./client.js";
+import { callTool, listOf, listTools, resolveApi, rest } from "./client.js";
 import { numberedDeliverables, pickItem, planList } from "./plan.js";
 import { arg, cmd, printJson, printNext, step } from "./next.js";
 import { days, fmtDate, wrap } from "./format.js";
@@ -837,13 +837,15 @@ export async function runBrief(args) {
 
 export const API_HELP = `ferris api <path> [--method M] [--data JSON|@file]    call /ferris/v1 as you (e.g. ferris api /projects)
 ferris api --tool NAME [--args JSON]                      call a Ferris MCP tool as you
+ferris api --tools [NAME] [--json]                        the MCP tools you can call; NAME: one tool's inputs
 ferris token                                              print a fresh access token (for scripts; treat it like a password)`;
 
 export async function runApi(args) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { method: { type: "string" }, data: { type: "string" }, tool: { type: "string" }, args: { type: "string" }, api: { type: "string" }, help: { type: "boolean", short: "h" } } });
-  if (values.help || (!positionals[0] && !values.tool)) return line(API_HELP), values.help ? 0 : 1;
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { method: { type: "string" }, data: { type: "string" }, tool: { type: "string" }, tools: { type: "boolean" }, args: { type: "string" }, json: { type: "boolean" }, api: { type: "string" }, help: { type: "boolean", short: "h" } } });
+  if (values.help || (!positionals[0] && !values.tool && !values.tools)) return line(API_HELP), values.help ? 0 : 1;
   const link = readLink();
   const { api } = needSignIn(values.api ?? link?.api);
+  if (values.tools) return printTools(await listTools(api), positionals[0], values.json);
   const parse = (s) => {
     if (s === undefined) return undefined;
     let text = s;
@@ -866,6 +868,24 @@ export async function runApi(args) {
     ? await callTool(api, values.tool, parse(values.args) ?? {})
     : await rest(api, positionals[0], { method, body: parse(values.data) });
   line(typeof out === "string" ? out : JSON.stringify(out, null, 1));
+  return 0;
+}
+
+/** ferris api --tools: every tool's name and first sentence, or one tool's description and inputs. */
+function printTools(tools, name, json) {
+  if (name) {
+    const t = tools.find((x) => x.name === name);
+    if (!t) throw new CliError(`no tool named ${name} · ferris api --tools lists them`);
+    if (json) return printJson({ tool: t }), 0;
+    line(`${t.name}\n\n${t.description ?? ""}\n\nInputs (--args JSON):\n${JSON.stringify(t.inputSchema ?? {}, null, 1)}`);
+    return 0;
+  }
+  const sorted = [...tools].sort((a, b) => a.name.localeCompare(b.name));
+  if (json) return printJson({ tools: sorted.map((t) => ({ name: t.name, description: t.description ?? "" })) }), 0;
+  if (!sorted.length) return line("No Ferris MCP tools are available to you"), 0;
+  // the first sentence: up to a period followed by a capital letter or a line break, so "e.g. open ones" stays whole
+  const first = (d) => String(d ?? "").split(/(?<=\.)\s+(?=[A-Z])|\n/)[0].trim();
+  for (const t of sorted) line(`${t.name}  ${ui.dim(first(t.description))}`);
   return 0;
 }
 

@@ -21,6 +21,7 @@ import { autoSync, autoSyncLines, linkedLocals, offerLines, waiting } from "./sy
 import { markContextRead, searchKnowledge } from "./knowledge.js";
 import { briefOpenedToday, briefScope, briefsReadyUntold, updateBriefScope, readCache, readLink, readUserState, signedIn, writeCache, writeUserState } from "./workspace.js";
 import { planList } from "./plan.js";
+import { refreshStaleSkills } from "./skill.js";
 import { CHANGE_KINDS, SINGULAR } from "./history.js";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "bin", "ferris.js");
@@ -342,6 +343,14 @@ export async function runCheck(args) {
       return 0;
     }
 
+    // upgrading the package updates the skills the agents read: refresh copies from an older version (local files only)
+    let skillLines = [];
+    try {
+      const inWorkspace = Boolean(findStateHome());
+      const updated = refreshStaleSkills({ project: inWorkspace });
+      if (updated.length && inWorkspace)
+        skillLines = [`[ferris] For reference: the ferris CLI's skills were updated to v${updated[0].to} (from v${updated[0].from}) for this session. Read a skill again before you use it.`];
+    } catch {}
     const local = localFindings(fmt, input);
     if (hook.source === "compact") {
       const lines = [...(local?.compact ?? [])];
@@ -350,14 +359,14 @@ export async function runCheck(args) {
       const raised = readUserState("raised") ?? {};
       if (s && link?.project_id && hook.session_id && !raised[key]) {
         writeUserState("raised", { ...raised, [key]: true });
-        lines.push(`[ferris] This conversation was just compacted. If it decided or learned something about ${link.project_name} that is not in Ferris yet (scope, dates, who does what, what the client said), offer once, at a natural pause, to save it as a session note: draft it, show it, and upload it only on the user's yes (the ferris skill, "Save the session"). Otherwise say nothing about it.`);
+        lines.push(`[ferris] This conversation was just compacted. If it decided or learned something about ${link.project_name} that is not in Ferris yet (scope, dates, who does what, what the client said), offer once, at a natural pause, to write it up as an update for Ferris: draft it, show it, and upload it only on the user's yes (the ferris skill, "Keep Ferris informed"). Otherwise say nothing about it.`);
       }
       emit(fmt, { lines, watchPaths: local?.watchPaths });
       return 0;
     }
     if (!s) {
       // not signed in: the local reminder exactly as the plain check gives it
-      emit(fmt, { lines: (local?.due ?? []).map((d) => d.line), watchPaths: local?.watchPaths });
+      emit(fmt, { lines: [...skillLines, ...(local?.due ?? []).map((d) => d.line)], watchPaths: local?.watchPaths });
       return 0;
     }
     const cache = link ? readCache("ferris") : null;
@@ -384,7 +393,7 @@ export async function runCheck(args) {
       : { question: null, facts: [] };
     if (d.question) rememberRaised(d.question.keys, hook.session_id);
     if (startup && usable?.updates) markHeard(usable.updates.filter((u) => WAITING.has(u.type)));
-    const lines = render(d);
+    const lines = [...skillLines, ...render(d)];
     if (ferris && link?.auto_sync === true) lines.push(...autoSyncLines());
     emit(fmt, { lines, watchPaths: local?.watchPaths });
   } catch {
