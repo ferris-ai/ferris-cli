@@ -241,7 +241,8 @@ test("brief still being written: shows what is ready, follows in the background,
   assert.match(r.stdout, /Map the tax codes · T-1/, "what is ready is shown now");
   assert.match(r.stdout, /ferris brief --follow waits for it/);
   assert.ok(scope().pending && !scope().ready_at);
-  assert.equal((await prompt()).stdout, "", "nothing to say while it is still being written");
+  // the background refresh may bring other news meanwhile; the brief itself is not mentioned yet
+  assert.doesNotMatch((await prompt()).stdout, /Today's brief/, "nothing about the brief while it is still being written");
 
   data.briefPrepSteps = 0; // finished: the background follower sees it on its next read
   const until = Date.now() + 10000;
@@ -253,7 +254,7 @@ test("brief still being written: shows what is ready, follows in the background,
   assert.equal(ctx.hookEventName, "UserPromptSubmit");
   assert.match(ctx.additionalContext, /^\[ferris\] Today's brief, which was still being written when you showed it, is finished\./);
   assert.match(ctx.additionalContext, /run `ferris brief --no-prep`/);
-  assert.equal((await prompt()).stdout, "", "said once");
+  assert.doesNotMatch((await prompt()).stdout, /Today's brief/, "said once");
 
   const f = await s.run(["brief", "--follow"]);
   assert.equal(f.status, 0, f.stderr);
@@ -1425,7 +1426,8 @@ test("changes: every plan kind since a date, items named, newest first, a failin
   assert.match(r.stdout, /Dana Dev · milestone "Go-live": target date Dec 10 → Dec 15\n.*Sam · deliverable "Integration design": status pending → in progress\n.*project: goal set\n\s+Tax every product x+\n/);
   assert.match(r.stdout, /workstream changes could not be read/);
   assert.match(r.stdout, /Task changes: ferris updates \(yours\), ferris task T-n --history/);
-  const j = await s.json(["changes", "--kind", "milestones,deliverable", "--json"]);
+  // the fixtures are dated: a window that starts before them keeps this test from expiring
+  const j = await s.json(["changes", "--since", "2026-11-28", "--kind", "milestones,deliverable", "--json"]);
   assert.deepEqual(j.kinds, ["milestones", "deliverables"]);
   assert.deepEqual(j.changes.map((c) => c.item_name), ["Go-live", "Integration design"]);
   assert.deepEqual(j.next.slice(0, 2).map((n) => n.command), ["ferris milestone Go-live", 'ferris deliverable "Integration design"']);
